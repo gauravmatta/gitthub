@@ -474,10 +474,35 @@ Before generating anything:
 
 Run these four steps in order. They're read-only. Do them in Phase 1, before Phase 3 designs the cases, and keep the results for Phases 4A and 4B.
 
-**Step 1 — Inspect the service's constructor and fields.**
-- Identify every mapper the target class depends on. Look at the constructor parameters, `final` fields, `@Autowired` / `@Resource` / `@Inject` fields and Lombok `@RequiredArgsConstructor` fields. A mapper is an interface annotated `@Mapper`, or one named `*Mapper`, `*Dao` or `*Repository` that a MyBatis scanner picks up (`@MapperScan`).
-- Example: `private final AnomalyTableMapper anomalyTableMapper;`
-- Record, for each: the mapper **interface name** and the **injection point** (constructor parameter, field, or setter).
+**CRITICAL: verify before you mock.** Never stub or verify a mapper method until you have found the method in the mapper interface itself (Steps 2 and 3). A method name that "looks right" is not evidence. A stub on a method that doesn't exist won't compile, and a stub on the wrong overload fails at run time. Purpose of this workflow: find every MyBatis mapper the service uses, and document its methods before you mock them.
+
+**Step 1 — Scan the service class.**
+
+Open the service implementation file (for example `MYServiceImpl.java`; if the user gave an interface, find its `*Impl` with `Glob` and read that). Search it for dependencies, and record them.
+
+*What to search for* (run each against the service file, and read the matches):
+
+| Where | Pattern |
+|---|---|
+| Fields typed `*Mapper`, `*Repository`, `*Dao` (including `private final`) | `grep -nE '^[[:space:]]*(private\|protected\|public)?[[:space:]]*(final[[:space:]]+)?[A-Z][A-Za-z0-9]*(Mapper\|Repository\|Dao)[[:space:]]+[a-z][A-Za-z0-9]*[[:space:]]*[;=]' <Service>.java` |
+| Constructor parameters typed `*Mapper`, `*Repository`, `*Dao` | `grep -nE '(public\|protected)?[[:space:]]*<ServiceName>[[:space:]]*\(' <Service>.java`, then read the parameter list |
+| Field injection (`@Autowired`, `@Resource`, `@Inject`) | `grep -nE -A1 '@(Autowired\|Resource\|Inject)' <Service>.java`, then read the field on the next line |
+| Lombok-generated constructor | `grep -nE '@(RequiredArgsConstructor\|AllArgsConstructor)' <Service>.java`. If present, the `private final` fields are the constructor parameters |
+| Setter injection | `grep -nE 'void set[A-Z][A-Za-z0-9]*(Mapper\|Repository\|Dao)\(' <Service>.java` |
+
+In the table, `\|` is a markdown escape for `|`. When you run a pattern, write a plain `|` (regex alternation) and drop the backslash. I tested these patterns on a sample service. They find the `private final` fields, the `@Autowired` / `@Resource` fields, the constructor, the Lombok marker and the setters.
+
+*Don't trust the name alone.* A name pattern over-matches and under-matches:
+- **Over-match:** `ObjectMapper` (Jackson), `ModelMapper` and MapStruct mappers end in `Mapper` but are not MyBatis mappers.
+- **Under-match:** a MyBatis mapper can have any name, and `*Dao` / `*Repository` types can be MyBatis, JPA or hand-written.
+- **Resolve each candidate:** find its source with `Glob` on `**/<TypeName>.java`. It is a **MyBatis mapper** if the interface has `@Mapper`, or its package is covered by `@MapperScan` (`grep -rnE '@MapperScan' src/main/java`, and `mybatis.*` or `mapper-locations` in config). It is **not** a MyBatis mapper, and stays out of this workflow, if there's no source in the repository (an external library type such as Jackson's `ObjectMapper`), or it extends `JpaRepository` / `CrudRepository`, or it's a hand-written class. Anything that isn't a MyBatis mapper is still a collaborator, so it still gets a `@Mock` (or the right treatment from "Mocking strategy at a glance").
+- If you can't tell, ask the user in Phase 1B.
+
+*Record each MyBatis mapper as* `[MapperName] - [FieldName] - [PackagePath]`, plus the injection point. For example:
+
+`AnomalyTableMapper - anomalyTableMapper - com.acme.adf.mapper` (constructor, through Lombok `@RequiredArgsConstructor`)
+
+Take the package path from the mapper's own `package` line, or from the service's `import`. Keep the list of records, because Steps 2 to 4 and the report use it.
 
 **Step 2 — Locate each mapper interface.**
 - Find the file: `src/main/java/.../mapper/*Mapper.java` (the package may be `dao`, `repository` or similar, so use `Glob` on `**/<MapperName>.java` and `Grep` for `interface <MapperName>`).
@@ -485,7 +510,7 @@ Run these four steps in order. They're read-only. Do them in Phase 1, before Pha
 - Note how each method is defined: annotations (`@Select`, `@Update`, `@Insert`, `@Delete`, `@Results`, `@Param`, `@SelectProvider` and the other provider annotations), or an XML statement in a `*Mapper.xml` with the same name. The test doesn't depend on which one, but it tells you the return semantics.
 
 **Step 3 — Check each method signature in the mapper.**
-- Confirm every method the target calls exists in the interface. If one doesn't, stop and report it. Don't invent it.
+- Confirm every method the target calls exists in the interface (this is the "verify before you mock" rule). If one doesn't, stop and report it. Don't invent it. A method may come from a parent interface (`BaseMapper<T>` in MyBatis-Plus, or a custom base mapper), so check the interfaces it `extends` before you decide it's missing.
 - Record, for each method: **name, parameters (with types and `@Param` names), and return type**. Example: `int insert(AnomalyTable record);`.
 - Read what the return type means: `int` / `long` is the number of rows changed (`0` means nothing matched, which is a real sad path), `List<T>` returns empty rather than `null`, a single object returns `null` when nothing matches, and `Optional<T>` is empty. These decide the scenarios in Step 4.
 
@@ -508,7 +533,7 @@ Run these four steps in order. They're read-only. Do them in Phase 1, before Pha
 - Stub only the methods and scenarios the test actually exercises, because strict stubs fail on unused ones. The scenario list above is the menu, not a requirement to stub everything in every test.
 - Each mapper scenario becomes at least one test, named for the case ("update returns 0 rows").
 
-**Output of the workflow.** Before generating, write down for the report: each mapper, its injection point, the methods the target calls with their signatures, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
+**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath]`, its injection point, the methods the target calls with their signatures, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
 
 Spring Boot version matters:
 - **3.4+**: `@MockitoBean` / `@MockitoSpyBean` (`org.springframework.test.context.bean.override.mockito`).
@@ -814,7 +839,7 @@ JaCoCo already filters a lot of compiler-generated code (enum `values` and `valu
 
 Use this format:
 
-1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, injection point, methods the target calls with their signatures), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
+1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, injection point, methods the target calls with their signatures), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
 2. **Files on disk**: each path with *created* or *edited*, and a one-line description. If anything failed to persist, say so here first and include the code.
 3. **Coverage**: a table with the real measured numbers for the scope.
 
@@ -851,7 +876,7 @@ Use this format:
 - [ ] Private methods were covered through their callers, never through reflection.
 - [ ] Tests use only JUnit 5 (`org.junit.jupiter.*`) with Mockito and AssertJ. The Phase 4B JUnit 4 scan came back clean for every file I wrote or edited: no `org.junit.Test`, `@RunWith`, `@Rule`, `@Before`, `@Ignore`, `org.junit.Assert` or `junit.framework`. No new dependencies.
 - [ ] Unit tests mock every dependency with `@Mock`, build the class under test with `@InjectMocks`, stub with `Mockito.when` (or `doThrow` / `doNothing` for `void`) and check interactions with `Mockito.verify`.
-- [ ] If the framework is MyBatis: the mapper workflow ran (constructor and fields, mapper interfaces located, signatures checked, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
+- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath]`, mapper interfaces located, signatures checked before any stub was written, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
 - [ ] ORM mocking follows "Advanced mocking strategies with ORMs": the narrowest persistence boundary is mocked, entities are real, generated IDs and timestamps are modeled with `thenAnswer` / `doAnswer` where the code reads them, failures are stubbed with real exceptions the code actually handles, and the persisted values are captured and asserted. No `Thread.sleep` in retry tests.
 - [ ] All collaborators of the class under test are mocked with `@Mock`. Every dependency has a matching `@Mock` (every constructor parameter, or every field and setter if it is field-injected), so `@InjectMocks` never passes `null` or leaves a field unset.
 - [ ] Only collaborators of the class under test are mocked. DTOs, DOs, entities, value objects, exceptions, enums and collections are real instances, built with the project's builders, factories or constructors, and no getter of a data object is stubbed.
