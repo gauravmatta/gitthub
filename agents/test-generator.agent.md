@@ -480,7 +480,7 @@ Run these five steps in order. They're read-only. Do them in Phase 1, before Pha
 
 Open the service implementation file (for example `MyServiceImpl.java`; if the user gave an interface, find its `*Impl` with `Glob` and read that). Search it for dependencies, and record them.
 
-*What to search for.* A dependency counts as a candidate when **either the type or the field/parameter name** ends in `Mapper`, `Repository` or `Dao`. Searching by type alone misses a mapper declared as `BaseAnomalyStore anomalyMapper`, and searching by name alone misses `AnomalyTableMapper table`. Run each search against the service file and read the matches:
+*What to search for.* A dependency counts as a candidate when **either the type or the field/parameter name** ends in `Mapper`, `Repository` or `Dao`. Searching by type alone misses a mapper declared as `BaseAnomalyStore anomalyMapper`, and searching by name alone misses `AnomalyMapper table`. Run each search against the service file and read the matches:
 
 | Where | What to match | Pattern |
 |---|---|---|
@@ -503,7 +503,7 @@ In the table, `\|` is a markdown escape for `|`. When you run a pattern, write a
 
 *Record each MyBatis mapper as* `[MapperName] - [FieldName] - [PackagePath]`, plus the injection point. For example:
 
-`AnomalyTableMapper - anomalyTableMapper - com.acme.adf.mapper` (constructor, through Lombok `@RequiredArgsConstructor`)
+`AnomalyMapper - anomalyMapper - com.acme.adf.mapper` (constructor, through Lombok `@RequiredArgsConstructor`)
 
 Take the package path from the mapper's own `package` line, or from the service's `import`. Keep the list of records, because Steps 2 to 5 and the report use it.
 
@@ -522,7 +522,7 @@ For **each mapper identified in Step 1**, find its source file, confirm it is a 
 3. **Find the XML mapper, if there is one.** For XML-defined statements, find the file whose `namespace` is the mapper's fully-qualified name: `grep -rlE 'namespace="<fully.qualified.MapperName>"' src/main/resources` (it is often `src/main/resources/mapper/<MapperName>.xml`, but the name and folder vary, so match on the namespace). Note it for Step 3, because the XML shows the statements the interface doesn't annotate.
 4. **Find the methods the target class actually calls.** Search the target's source for `<mapperField>.<method>(` calls. Use the field name you recorded in Step 1.
 5. **Note how each method is defined:** annotations (`@Select`, `@Update`, `@Insert`, `@Delete`, `@Results`, `@Param`, `@SelectProvider` and the other provider annotations), or an XML statement with the same id as the method name. The test doesn't depend on which one, but it tells you the return semantics.
-6. **Record the file path.** Extend the Step 1 record to `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, plus the XML path if any. For example: `AnomalyTableMapper - anomalyTableMapper - com.acme.adf.mapper - src/main/java/com/acme/adf/mapper/AnomalyTableMapper.java` (XML: `src/main/resources/mapper/AnomalyTableMapper.xml`).
+6. **Record the file path.** Extend the Step 1 record to `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, plus the XML path if any. For example: `AnomalyMapper - anomalyMapper - com.acme.adf.mapper - src/main/java/com/acme/adf/mapper/AnomalyMapper.java` (XML: `src/main/resources/mapper/AnomalyMapper.xml`).
 
 Never read a mapper from `src/test`, `target/` or `build/`. Those can be stale copies or compiled output.
 
@@ -576,7 +576,7 @@ The query string is for your understanding of the return semantics. **A mock nev
 
 Scan the service method code and record how each mapper is used. This is what turns a list of mapper methods into test cases. Do it for every method in scope (the whole class, or the one method the user named).
 
-*Find every mapper call.* Search the service for calls on each mapper field you recorded in Step 1, for example `this.anomalyTableMapper.methodName(...)` or `anomalyTableMapper.methodName(...)`.
+*Find every mapper call.* Search the service for calls on each mapper field you recorded in Step 1, for example `this.anomalyMapper.methodName(...)` or `anomalyMapper.methodName(...)`.
 
 1. **By line, to get line numbers and read the context:** `grep -nE '(this\.)?(<field1>|<field2>)[[:space:]]*\.[[:space:]]*[a-zA-Z]+[[:space:]]*\(' <Service>.java` (use the real field names from Step 1). Then read the surrounding lines of each hit.
 2. **By collapsed text, to catch calls a line search misses:** a call can be wrapped (`adfConfigMapper` on one line, `.touch(...)` on the next), and one line can hold two calls (`Optional.ofNullable(a.find(id)).filter(x -> b.isActive(x))`). Run `tr '\n' ' ' < <Service>.java | sed -E 's/[[:space:]]+/ /g' | grep -oE '(this\.)?(<field1>|<field2>) ?\. ?[a-zA-Z]+ ?\('`. Compare the count with search 1. If this one finds more, read the calls search 1 missed. I tested both on a service with a wrapped call and a two-calls-on-one-line case: search 1 missed the wrapped call, and search 2 found all four.
@@ -587,7 +587,7 @@ Scan the service method code and record how each mapper is used. This is what tu
 
 | Item | What to write |
 |---|---|
-| **Service method → mapper method** | `create → anomalyTableMapper.selectByName`, with the line number |
+| **Service method → mapper method** | `create → anomalyMapper.selectByName`, with the line number |
 | **Call sequence** | The order the calls can happen in the service method, as a numbered list (1, 2, 3). Note which calls are inside a loop, a branch or a lambda, because those may run zero, one or many times |
 | **Parameter values passed** | Where each argument comes from: a method parameter (`req.getName()`), a constant, a value computed from an earlier call, or a literal. This tells you what to match with `eq(...)` and what to capture |
 | **How the result is used** | See the list below |
@@ -607,13 +607,13 @@ Scan the service method code and record how each mapper is used. This is what tu
 
 ```
 create(AnomalyTable req)
-  1. anomalyTableMapper.selectByName(req.getName())  [line 9]
+  1. anomalyMapper.selectByName(req.getName())  [line 9]
        result: compared with null  -> null: continue | non-null: throw ConflictException
-  2. anomalyTableMapper.insert(req)                  [line 13]
+  2. anomalyMapper.insert(req)                  [line 13]
        result: rows compared with 0 -> 0: throw IllegalStateException | other: return req
   depends on: step 2 runs only if step 1 returned null
 purgeAll(List<Long> ids)
-  1. anomalyTableMapper.deleteById(id)               [line 27, inside a for loop]
+  1. anomalyMapper.deleteById(id)               [line 27, inside a for loop]
        result: ignored -> verify times(ids.size())
   2. adfConfigMapper.touch(ids.size())               [lines 29-30]
        result: ignored
