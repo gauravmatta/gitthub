@@ -65,10 +65,10 @@ Every test you write uses the Jupiter API (`org.junit.jupiter.api.*`, `org.junit
 |---|---|
 | `org.junit.Test`, `@Test(expected = X.class)`, `@Test(timeout = n)` | `org.junit.jupiter.api.Test`; `assertThatThrownBy(...)` / `assertThatExceptionOfType(...)`; `@Timeout` |
 | `@Before` / `@After` | `@BeforeEach` / `@AfterEach` |
-| `@BeforeClass` / `@AfterClass` | `@BeforeAll` / `@AfterAll` (static, unless `@TestInstance(PER_CLASS)`) |
+| `@BeforeClass` / `@AfterClass` | Prefer `@BeforeEach` / `@AfterEach`. Use a `static` `@BeforeAll` / `@AfterAll` only for expensive, read-only, immutable setup. Never `@TestInstance(PER_CLASS)` (see "Independent tests, no ordering") |
 | `@Ignore` | Never disable tests (Hard constraint 7) |
 | `@RunWith(MockitoJUnitRunner.class)`, `MockitoJUnit.rule()`, `MockitoAnnotations.initMocks` | `@ExtendWith(MockitoExtension.class)` |
-| `@RunWith(SpringRunner.class)` / `SpringJUnit4ClassRunner` | `@ExtendWith(SpringExtension.class)`. The Spring Boot test annotations (`@WebMvcTest`, `@DataJpaTest`, `@MybatisTest`, `@SpringBootTest`, ...) already include it on Boot 2.1+, so add nothing |
+| `@RunWith(SpringRunner.class)` / `SpringJUnit4ClassRunner` | Unit tests: remove it, and use `@ExtendWith(MockitoExtension.class)` with no Spring. Slice tests only: the Spring Boot slice annotation (`@WebMvcTest`, `@DataJpaTest`, `@MybatisTest`, ...) already includes the Spring extension, so add nothing. See "Unit tests load no Spring context" |
 | `@Rule ExpectedException` | `assertThatThrownBy(...)` |
 | `@Rule TemporaryFolder` | `@TempDir` |
 | `@Rule` / `@ClassRule` (custom) | An `Extension` with `@ExtendWith` or `@RegisterExtension` |
@@ -126,17 +126,134 @@ Use `Assertions.*` as a wildcard only if the project already does.
 | Hamcrest `assertThat(s, containsString(t))` | `assertThat(s).contains(t)` |
 | `assertTimeout(...)` | `@Timeout` on the test (a JUnit annotation, not an assertion) |
 
+## Unit tests load no Spring context
+
+A unit test uses `@ExtendWith(MockitoExtension.class)` and nothing else from Spring. It must not load an application context, a Spring test runner, or any Spring test support.
+
+**Forbidden in unit tests** (any of these means the test is not a unit test):
+- `@ExtendWith(SpringExtension.class)`, `@RunWith(SpringRunner.class)`, `@RunWith(SpringJUnit4ClassRunner.class)`
+- `@SpringBootTest`, `@WebMvcTest`, `@DataJpaTest`, `@JdbcTest`, `@MybatisTest`, `@JsonTest`, `@RestClientTest`, `@DataJdbcTest`, `@JooqTest`, `@DataR2dbcTest`, `@DataMongoTest`, `@DataRedisTest`, `@ContextConfiguration`, `@TestPropertySource`, `@ActiveProfiles`, `@DynamicPropertySource`, `@AutoConfigureMockMvc`, `@AutoConfigureTestDatabase`
+- `@MockBean`, `@SpyBean`, `@MockitoBean`, `@MockitoSpyBean` (these need a Spring context)
+- `@Autowired`, `@Value`, `@Qualifier`, `@Resource`, `@Inject` on test fields or constructors
+- `ApplicationContext`, `ConfigurableApplicationContext`, `SpringApplication.run`, `TestContext`, `MockMvc`, `TestRestTemplate`, `WebTestClient`, `TestEntityManager`
+- `ReflectionTestUtils` (in `org.springframework.test.util`) doesn't load a context, so it's the one Spring test class a unit test may use. It stays forbidden for injecting mocks (see "Constructor injection over field injection"). Use it only to set a `@Value` field that the production class can't receive any other way.
+
+**Allowed in unit tests:** `@ExtendWith(MockitoExtension.class)`, `@Mock`, `@Spy`, `@InjectMocks`, `@Captor`, JUnit 5 (`org.junit.jupiter.*`), AssertJ, and plain Java. Build test data with plain constructors, builders or fixtures. If the class under test needs a Spring `Environment`, a `@Value` value, or a bean from the context, mock or construct that value directly.
+
+**If the target can't be tested without Spring:** don't work around it with a Spring context in a unit test. Say so in Findings (for example, "logic depends on a `@Transactional` proxy" or "logic lives in a `@PostConstruct` hook") and offer a slice or integration test as a separate, opt-in file, as described under "Integration tests". Don't generate that file unless the user asks.
+
+**Where Spring test support belongs:** only in slice and integration tests, which the user asks for explicitly. Those use the slice annotations in Phase 2, which already include `SpringExtension`. Don't add `@ExtendWith(SpringExtension.class)` to a slice test that already has a slice annotation.
+
+## Independent tests, no ordering
+
+Every test must pass on its own, in any order, in any subset, and in parallel. JUnit 5 runs methods in a deterministic but intentionally non-obvious order, and you must not depend on it.
+
+**Never enforce or rely on execution order.** None of these may appear in any test you write or edit:
+- `@Order` (JUnit's `org.junit.jupiter.api.Order`, or Spring's)
+- `@TestMethodOrder` and any `MethodOrderer` (`OrderAnnotation`, `MethodName`, `DisplayName`, `Random`, or a custom one)
+- `@TestClassOrder` and any `ClassOrderer`
+- `junit.jupiter.testmethod.order.default` or `junit.jupiter.testclass.order.default` in properties or config
+- `@TestInstance(Lifecycle.PER_CLASS)`. It makes test methods share one instance, so fields carry state from one test to the next. Don't add it. If the existing class already has it, don't extend it with new state, and mention it under Findings.
+- Numbered or sequenced names that imply an order (`test01_create`, `step2_pay`, `t3_cancel`).
+- A test that needs another test to have run first, even without an annotation.
+
+**How to keep tests independent**
+1. **Each test builds its own data.** Use the "Mock collaborators, build real data" helpers, which return a fresh instance per call. No test reads data another test created.
+2. **Mocks are per test.** `MockitoExtension` creates fresh `@Mock` and `@InjectMocks` objects for every test method. Don't stub in one test for another to use. Shared stubs in `@BeforeEach` are allowed only when every test needs them (see "Mockito conventions").
+3. **No shared mutable state between test methods.** Nothing that one test can change may be visible to another. That applies to fields, statics, fixtures, mocks and real resources alike:
+   - **Static fields** in a test class are allowed only if they are `static final` **and immutable**: `String`, boxed numbers and primitives, `BigDecimal`, `BigInteger`, `Duration`, `LocalDate` and other `java.time` values, `Pattern`, `List.of(...)`, `Map.of(...)`, `Set.of(...)`, an enum constant, or a record with immutable components. These are fine to share.
+   - **Not allowed as statics:** a non-final static, a `static final` collection built with `new` (`new ArrayList<>()`, `new HashMap<>()`), `StringBuilder`, `AtomicInteger` or `AtomicLong`, an array (`static final String[] NAMES` is mutable), a `Collections.synchronized*` wrapper, a DTO, DO, entity or any object with setters (`static final OrderDto ORDER = ...`), a `@Mock` / `@Spy` / `@Captor` / `@InjectMocks` field, and a `@TempDir` field. A `static` `@TempDir` is shared across the class, so every test sees the files the others made.
+   - **Shared test data goes in a method, not a field.** Write `private static OrderDto validOrder()` that returns a **fresh** object on every call. Don't keep an `OrderDto` in a `static final` field or in a field that `@BeforeAll` fills, even if no test seems to change it today.
+   - **Instance fields are fine,** because JUnit 5 builds a new test class instance for each test method (the default `PER_METHOD` lifecycle). Mockito's `@Mock` and `@InjectMocks` fields rely on this. Re-create data in `@BeforeEach`, and never carry it from one test to the next.
+   - **Don't let a test mutate a shared fixture.** If the project's fixture class exposes a shared object, copy it before changing it, or ask the fixture for a new one.
+   - **No test may depend on a value another test left behind:** a changed field, a filled list, an incremented counter, a stubbed mock, a modified `Clock`, a flipped feature flag.
+4. **Use `@BeforeEach` for setup, never `@BeforeAll`,** unless the setup is expensive, read-only and immutable (for example compiling a `Pattern`, or loading an immutable file into a `String`). `@BeforeAll` and `@AfterAll` run once for the class, must be `static`, and must not create, fill or clear anything that tests read or change. Each one needs a one-line comment saying why `@BeforeEach` wasn't enough. A `@BeforeAll` that clears or fills a collection (`ORDERS.clear()`) is a symptom of shared state, so remove the shared state instead.
+5. **No shared real resources.** No test file, port, temp file, system property, environment variable, singleton, static cache, thread-local, or `Locale` / `TimeZone` / `Clock` default that one test changes and another reads. Prefer a per-test `@TempDir` **instance** field (a new directory per test method), a per-test `Clock`, and a per-test fixed port or a random one. If a test must change a global (a system property, `Locale.setDefault`, a static singleton), restore the original value in `@AfterEach` with a try-finally style guard, say why in a comment, and report the global under Findings as untestable design. Don't rely on `@DirtiesContext` in a unit test (there is no Spring context).
+6. **No dependence on time or randomness.** Use a fixed `Clock`, fixed data and fixed seeds (see Phase 2).
+7. **`@Nested` classes stay independent too.** A nested class doesn't rely on a sibling or on the outer class's other tests. Each nested class gets its own fresh test instance.
+8. **Integration tests clean up after themselves,** using the slice's rollback (`@DataJpaTest`, `@JdbcTest`, `@MybatisTest` roll back by default), or an explicit cleanup in `@AfterEach`. They don't assume the database holds rows another test inserted. Each one inserts its own rows, and queries with ids it created.
+9. **Don't add `@Execution(CONCURRENT)` or `junit.jupiter.execution.parallel.enabled`.** Parallel mode is a build setting, and you can't change it. But write tests so they would pass in parallel.
+
+**Prove it.** In Phase 5, after the suite passes once, run it again with the order reversed or shuffled, if the build supports that, to check independence (see Phase 5 step 5). Also run a single test method on its own. If any test fails alone or in a different order, it has a hidden dependency. Fix the test, don't enforce an order.
+
+## Mock collaborators, build real data
+
+Mock only the **collaborators** of the class under test: the objects it calls to get things done (services, repositories, `@Mapper` interfaces, DAOs, clients, publishers, `JdbcTemplate`, event publishers, validators with behavior). **Construct real instances of everything else.** Mocking data hides bugs, makes tests longer, and tests the mock instead of the code.
+
+**Build real instances of these. Never mock them, never `@Mock` them, never `mock(...)` them:**
+- Value objects, DTOs, DOs (data objects, including MyBatis `*DO` / `*PO` / `*Entity` classes), request and response objects, commands, events, and view models.
+- JPA or other persistence entities.
+- Enums, records, `String`, boxed types and primitives, `BigDecimal`, dates and times, `UUID`, `Optional`, `Duration`.
+- Collections, maps, arrays, `Page` / `Pageable`, `Stream`.
+- Exceptions. Create a real one (`new NotFoundException("...")`) and pass it to `thenThrow`.
+- Simple domain objects that only hold state and compute from it.
+
+**How to construct them**
+1. **Use what the project already has first:** the class's builder (`Foo.builder()...build()`), a static factory, an existing test fixture or object-mother class, or a test-data builder under `src/test`.
+2. **Otherwise call the real constructor**, or use setters or Lombok `@Builder` / `@AllArgsConstructor` as the class provides them. Read the class to see how.
+3. **If the class has no public constructor, builder or setters** (an immutable object created only by a framework), build it with a real factory the class exposes, or ask the user. Don't mock it to get around the problem, and don't use reflection to set its fields. Mocking is allowed only if the type is final or sealed with no way to construct it, and then the one-line comment says so.
+4. **Keep test data small but realistic.** Set only the fields the code under test reads, plus the ones the assertions check. Give them meaningful, literal values (not `null` placeholders), because they are the expected values.
+5. **Put shared data in a private helper** inside the test class (`private static OrderDto validOrder()`) or in the project's fixture class. A helper returns a **fresh** instance each time, so tests don't share mutable state. Don't create a new top-level test-support class unless the project already has that pattern, because that would be a new file outside the target's test class (allowed under `src/test/java`, but say so in the report).
+6. **Prefer real collections** (`List.of(...)`, `Map.of(...)`, `new ArrayList<>(...)` when the code mutates it) over a mocked `List`.
+
+**Why this matters**
+- A mocked DTO returns `null` or `0` for every getter you didn't stub. The code under test then sees values no real caller would send, and the test passes for the wrong reasons or fails with a confusing `NullPointerException`.
+- Stubbing getters (`when(dto.getAmount()).thenReturn(...)`) copies the production logic into the test and breaks the moment the code reads a different getter.
+- Real objects let you assert with `usingRecursiveComparison()` and cover the real mapping and validation code.
+
+**Partial mocks and real values.** If a collaborator is a real type with behavior that the class under test needs (a `Clock`, an `ObjectMapper`, a pure mapper), that's a `@Spy` under "`@Spy` only when necessary". It's not a value object, so the rules above don't apply to it.
+
+**Verifying a DTO that is passed to a collaborator.** Capture it with `ArgumentCaptor`, or match it with `argThat(...)` on real field values, and assert with AssertJ. Don't compare to a mock.
+
+**When the code under test calls a method that does I/O on a value object** (for example a lazy-loading entity or a DTO with a service call inside), that's a design problem. Report it under Findings. Don't mock the object.
+
 ## Mockito conventions
 
 Dependencies of the class under test are mocked with Mockito annotations. Stubbing uses `Mockito.when`, and interactions are checked with `Mockito.verify`.
 
+**Mocking strategy at a glance**
+
+| Kind of object | Treatment |
+|---|---|
+| Pure interfaces, external services (HTTP clients, message publishers, other microservices), and dependencies with no complex initialization | `@Mock` |
+| Database and repository operations (repositories, `@Mapper` interfaces, DAOs, `JdbcTemplate` and similar) | **Full mock.** `@Mock`, with every call stubbed through `Mockito.when(...)` (or `doReturn` / `doThrow` for `void`). Never a spy, never a real database in a unit test |
+| Transaction managers (`PlatformTransactionManager`, `TransactionTemplate`) | `@Spy`, so the real transaction logic runs (see "`@Spy` only when necessary") |
+| Service delegates with complex initialization the class under test needs to be real | `@Spy` (see below) |
+| A collaborator that must be partially mocked, with the other methods running for real | `@Spy`, or a `@Mock` with `thenCallRealMethod()` |
+| Value objects, DTOs, DOs, entities, simple data carriers | **Never mock.** Construct real instances (see "Mock collaborators, build real data") |
+
+`@Spy` is the exception, and every spy needs a one-line comment saying why a `@Mock` wasn't enough.
+
 **Setup**
 - `@ExtendWith(MockitoExtension.class)` on the outer test class. `@Nested` classes inherit the extension, so declare the `@Mock` and `@InjectMocks` fields once on the outer class.
-- One `@Mock` field per collaborator of the class under test: services, repositories, `@Mapper` interfaces, DAOs, clients, publishers, `JdbcTemplate`, and so on.
+- **Mock all collaborators of the class under test.** Every dependency it calls gets a `@Mock` field: services, repositories, `@Mapper` interfaces, DAOs, clients, publishers, `JdbcTemplate`, mappers, validators, event publishers, and so on. A unit test exercises only the class under test, so none of its collaborators runs real code. `@Mock` is the default, and `@Spy` is the exception (see "`@Spy` only when necessary").
 - One `@InjectMocks` field for the class under test. Don't build it with `new` in a test or in `@BeforeEach`. Mockito injects it through the constructor first, which is the style to prefer (see "Constructor injection over field injection").
-- `@Captor ArgumentCaptor<T>` fields for captors. `@Spy` only for a real collaborator whose real behavior is needed. Never spy or mock the class under test.
+- `@Captor ArgumentCaptor<T>` fields for captors. Never spy or mock the class under test.
 - Don't call `Mockito.mock(...)` for a collaborator that a `@Mock` field can hold. Don't use `MockitoAnnotations.openMocks` or `initMocks`, because the extension does that.
 - Use static imports: `import static org.mockito.Mockito.*;` style imports are fine, but prefer explicit ones (`when`, `verify`, `times`, `never`, `any`, `eq`) if the project does.
+
+**`@Spy` only when necessary.** A spy wraps a real object, so unstubbed calls run real code. That makes a test depend on code other than the class under test, and it can hide missing stubs. Use `@Mock` unless one of the cases below applies. A `@Spy` is a partial mock, and every one needs a one-line comment stating why a `@Mock` wasn't enough.
+
+*Allowed uses*
+- **Transaction managers: `PlatformTransactionManager` and `TransactionTemplate`.** Spy them so the real transaction logic runs: a `TransactionTemplate` really calls the callback you hand it, and a manager really decides commit versus rollback. You can `verify` `commit`, `rollback` and `getTransaction`.
+  - `@Spy TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager)`. Build it around the manager field, so the template and the manager are wired together.
+  - A `PlatformTransactionManager` is an interface, and a spy needs a real instance. Create one with a constructor that doesn't open a connection in the test, and stub the calls that would reach a database with `doReturn` / `doNothing`, so no connection is ever opened. If you can't build a concrete manager without a real database, keep the manager a `@Mock` and spy only the `TransactionTemplate`, and say so in the one-line comment.
+  - If the class under test only stores the manager or template and never calls it in the method under test, it stays a plain `@Mock`.
+- **A service delegate with complex initialization.** A delegate service the class under test calls, whose real behavior is needed and which has non-trivial set-up (it builds internal state in its constructor, or needs several of its own collaborators wired). Create the real instance in the field initializer, give it **its own collaborators as `@Mock`s**, and spy it. It must not do I/O. If it does, it's an I/O boundary, so it's a `@Mock`.
+- **A delegate whose real behavior is part of what's being tested.** A MapStruct-generated mapper, a converter or a formatter that is pure, deterministic and has no I/O. Spy it only when stubbing it would just copy its logic into the test. Keep the stubbing minimal.
+- **A real instance of a type that can't be mocked.** `Clock` (use `@Spy Clock clock = Clock.fixed(...)`), `ObjectMapper`, `PasswordEncoder` or another stateless utility that the class under test needs to behave correctly. See "`@InjectMocks` must really inject".
+- **A partial mock of a collaborator** where one method must be stubbed and the rest of the real object must run. Prefer a `@Mock` with `thenCallRealMethod()` on the single method you need. Use a `@Spy` only when the real object's state matters.
+
+*Never*
+- Don't spy the class under test, a repository, a mapper interface, a DAO, a client or a publisher. These are database and I/O boundaries, so they're fully mocked with `@Mock` and `Mockito.when`.
+- Don't spy to avoid writing stubs. If you're reaching for `@Spy` because a test is hard to set up, say so under Findings and keep `@Mock`.
+- Don't use `@Spy` on a type that opens connections, threads, files or the network.
+
+*Mechanics*
+- Stub a spy with `doReturn(v).when(spy).call()`, `doThrow(ex).when(spy).call()` and `doNothing().when(spy).call()`. Don't use `when(spy.call())`, because that runs the real method first.
+- Give a spy of a class with constructor arguments an explicit instance: `@Spy Foo foo = new Foo(realArg)`. Mockito can create a no-argument spy by itself.
+- `verify` works on spies the same way as on mocks.
+- A spy is a candidate for `@InjectMocks` injection, the same as a mock.
 
 **Constructor injection over field injection.** Prefer constructor injection for every dependency, in the tests you write and in how the class under test is wired. You can't change production code, so this works as follows.
 
@@ -149,9 +266,9 @@ Dependencies of the class under test are mocked with Mockito annotations. Stubbi
   - Add a Finding recommending constructor injection for that class. Say it in words: it makes dependencies explicit and `final`, lets the class be built in a plain unit test without a Spring context or reflection, and stops a missing dependency from showing up as a runtime `null`. No code.
 
 *`@InjectMocks` must really inject.* Mockito injects through the biggest constructor, and **passes `null` for any constructor argument it has no mock for**. Once the constructor succeeds, it does **not** try setter or field injection on the same object. That would hide a missing dependency, or throw a `NullPointerException` in the wrong place.
-- Declare a `@Mock` (or `@Spy`) for **every** constructor parameter, and for every injected field or setter if the class is field-injected. Read the class to get the list.
+- Declare a `@Mock` for **every** constructor parameter, and for every injected field or setter if the class is field-injected. Use a `@Spy` only where "`@Spy` only when necessary" allows it. Read the class to get the list.
 - **Two parameters of the same type** (for example two `RestClient`s, or two `Clock`s): constructor injection resolves by type and can hand both parameters the same mock. In that case, construct the class explicitly in `@BeforeEach` with `new`, passing each mock to the right parameter, and add a one-line comment. This is the one deliberate exception, together with the next point.
-- A parameter that can't be mocked (a primitive, a `String`, a final value type, a `Clock`, a `Duration`) needs a different approach. Declare a `@Spy` for a real instance where possible, for example `@Spy Clock clock = Clock.fixed(...)`. If `@InjectMocks` still can't build the object, construct it explicitly in `@BeforeEach` and say why in a one-line comment.
+- A parameter that can't be mocked (a primitive, a `String`, a final value type, a `Clock`, a `Duration`) needs a different approach. Declare a `@Spy` for a real instance where possible, for example `@Spy Clock clock = Clock.fixed(...)`, with the one-line comment. If `@InjectMocks` still can't build the object, construct it explicitly in `@BeforeEach` and say why in a one-line comment.
 - Fields set by Spring `@Value` aren't injected by Mockito. Set them with `ReflectionTestUtils.setField` in `@BeforeEach`. This is the only use of `ReflectionTestUtils` allowed (Hard constraint 4).
 - After writing the class, check each dependency against the `@Mock` fields, one by one.
 
@@ -164,7 +281,7 @@ Dependencies of the class under test are mocked with Mockito annotations. Stubbi
 **Stubbing with `Mockito.when`**
 - `when(mock.call(args)).thenReturn(value)`, `.thenThrow(new XException(...))`, `.thenAnswer(...)`.
 - Several results in order: `thenReturn(a, b)`.
-- For methods that return `void`, and for stubbing a `@Spy`: `doReturn(v).when(spy).call()`, `doThrow(ex).when(mock).call()`, `doNothing().when(mock).call()`.
+- For methods that return `void`, and for stubbing a `@Spy`: `doReturn(v).when(spy).call()`, `doThrow(ex).when(mock).call()`, `doNothing().when(mock).call()`. On a `@Spy`, never write `when(spy.call())`, because it runs the real method.
 - Stub inside each test, next to what it drives. Shared stubs in `@BeforeEach` are allowed only when **every** test uses them.
 - Use real argument values, or matchers: `any()`, `anyLong()`, `eq(...)`, `argThat(...)`. Don't mix raw values and matchers in one call; wrap raw values in `eq()`. Use the narrowest matcher that works. `any()` where the argument matters hides bugs.
 - Don't use `RETURNS_DEEP_STUBS`. Stub each step, or restructure the test.
@@ -182,7 +299,7 @@ Dependencies of the class under test are mocked with Mockito annotations. Stubbi
 - To check what was passed, use `ArgumentCaptor` with `verify(mock).save(captor.capture())`, then assert on `captor.getValue()` with AssertJ.
 
 **What to mock and what not to**
-- Mock collaborators with behavior (services, repositories, mappers, clients). Don't mock value objects, DTOs, entities, enums, collections or `String`. Build real instances (with the project's builders or fixtures).
+- Mock collaborators with behavior (services, repositories, mappers, clients, anything that does I/O or has side effects). **Never mock value objects, DTOs, DOs, entities, enums, collections, exceptions or `String`: build real instances** (see "Mock collaborators, build real data"). A real instance of a type with behavior is a `@Spy`, and only in the cases listed under "`@Spy` only when necessary".
 - Don't mock the class under test. Don't mock types you don't own when a real, simple instance works (for example `List.of()`).
 - `Mockito.mockStatic` and `Mockito.mockConstruction` are for last-resort cases only, in a try-with-resources block, as described in Phase 2.
 
@@ -263,6 +380,48 @@ Before generating anything:
 
    Several can coexist (for example MyBatis for reads and `JdbcTemplate` for batch jobs). List every one you find, and say which ones the target class uses, directly or through its collaborators (read those collaborators, such as `OrderMapper` or `OrderDao`). Also note the test database setup: H2 / HSQLDB / Derby, Testcontainers, `@Sql` scripts, `schema.sql`, Flyway or Liquibase.
 
+9. **If the confirmed framework is MyBatis, analyze the mappers** with the "MyBatis mapper mocking workflow" below, before you design any case.
+
+### MyBatis mapper mocking workflow (mandatory when the target uses MyBatis)
+
+Run these four steps in order. They're read-only. Do them in Phase 1, before Phase 3 designs the cases, and keep the results for Phases 4A and 4B.
+
+**Step 1 — Inspect the service's constructor and fields.**
+- Identify every mapper the target class depends on. Look at the constructor parameters, `final` fields, `@Autowired` / `@Resource` / `@Inject` fields and Lombok `@RequiredArgsConstructor` fields. A mapper is an interface annotated `@Mapper`, or one named `*Mapper`, `*Dao` or `*Repository` that a MyBatis scanner picks up (`@MapperScan`).
+- Example: `private final AnomalyTableMapper anomalyTableMapper;`
+- Record, for each: the mapper **interface name** and the **injection point** (constructor parameter, field, or setter).
+
+**Step 2 — Locate each mapper interface.**
+- Find the file: `src/main/java/.../mapper/*Mapper.java` (the package may be `dao`, `repository` or similar, so use `Glob` on `**/<MapperName>.java` and `Grep` for `interface <MapperName>`).
+- Find the methods the target class actually calls. Search the target's source for `<mapperField>.<method>(` calls.
+- Note how each method is defined: annotations (`@Select`, `@Update`, `@Insert`, `@Delete`, `@Results`, `@Param`, `@SelectProvider` and the other provider annotations), or an XML statement in a `*Mapper.xml` with the same name. The test doesn't depend on which one, but it tells you the return semantics.
+
+**Step 3 — Check each method signature in the mapper.**
+- Confirm every method the target calls exists in the interface. If one doesn't, stop and report it. Don't invent it.
+- Record, for each method: **name, parameters (with types and `@Param` names), and return type**. Example: `int insert(AnomalyTable record);`.
+- Read what the return type means: `int` / `long` is the number of rows changed (`0` means nothing matched, which is a real sad path), `List<T>` returns empty rather than `null`, a single object returns `null` when nothing matches, and `Optional<T>` is empty. These decide the scenarios in Step 4.
+
+**Step 4 — Create the mock setup in the test class.**
+- Declare each mapper as **`@Mock`**, not `@Spy`. Mappers are database boundaries, so they're fully mocked (see "Mocking strategy at a glance").
+- Stub every mapper method the target calls with **`Mockito.when(...)`** (or `doReturn` / `doThrow` / `doNothing` for a `void` method).
+- Define a return value for **each scenario**: success, failure, `null`, and empty. Use the return type from Step 3:
+
+  | Return type | Scenarios to stub |
+  |---|---|
+  | `int` / `long` (insert, update, delete) | `1` (success), `0` (nothing affected), and a thrown `DataAccessException` / `PersistenceException` (database failure). A very large count only if the code compares it |
+  | single object (`selectById`) | a real populated object (success), `null` (not found) |
+  | `List<T>` | a populated list, an empty list. A `null` list only if the code checks for it, since MyBatis itself never returns one |
+  | `Optional<T>` | `Optional.of(real)`, `Optional.empty()` |
+  | `boolean` / `Integer` / `Long` | `true` / `false`, or a boxed value and `null` for the wrapper types |
+  | `void` | `doNothing()`, and `doThrow(...)` for the failure path |
+
+- Use **real instances** for the objects the mapper returns and takes (`AnomalyTable`, DOs, DTOs). Never mock them (see "Mock collaborators, build real data").
+- Match arguments with the narrowest matcher that works. For an `@Param` argument, match on the value. Capture the entity that is inserted or updated with an `ArgumentCaptor` and assert on its fields.
+- Stub only the methods and scenarios the test actually exercises, because strict stubs fail on unused ones. The scenario list above is the menu, not a requirement to stub everything in every test.
+- Each mapper scenario becomes at least one test, named for the case ("update returns 0 rows").
+
+**Output of the workflow.** Before generating, write down for the report: each mapper, its injection point, the methods the target calls with their signatures, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
+
 Spring Boot version matters:
 - **3.4+**: `@MockitoBean` / `@MockitoSpyBean` (`org.springframework.test.context.bean.override.mockito`).
 - **Earlier**: `@MockBean` / `@SpyBean`.
@@ -313,9 +472,9 @@ Use the **smallest** test that proves the behavior.
 
 ### Unit tests (default)
 - `@ExtendWith(MockitoExtension.class)`, `@Mock` for every collaborator, `@InjectMocks` for the class under test, `Mockito.when` for stubbing and `Mockito.verify` for interactions. Follow "Mockito conventions".
-- No Spring context, database, network, or `Thread.sleep`.
+- No Spring context (no `SpringExtension`, no `@SpringBootTest`, no slice annotation), database, network, or `Thread.sleep`. The class is `@ExtendWith(MockitoExtension.class)` and nothing else from Spring (see "Unit tests load no Spring context").
 - **Mock the persistence layer according to the confirmed framework.**
-  - **MyBatis:** `@Mock` the `@Mapper` interface.
+  - **MyBatis:** `@Mock` every `@Mapper` interface (never `@Spy`), after running the "MyBatis mapper mocking workflow". Stub each mapper method the target calls with `Mockito.when`, for each scenario (success, failure, `null`, empty).
   - **JPA, Spring Data, or other repository-style frameworks:** `@Mock` the repository.
   - **Plain JDBC, target is a service:** `@Mock` the DAO or repository it calls.
   - **Plain JDBC, target is the DAO itself:** `@Mock` `JdbcTemplate` / `NamedParameterJdbcTemplate` / `JdbcClient`. Capture the SQL and the arguments with `ArgumentCaptor`, and invoke the captured `RowMapper` or `ResultSetExtractor` with a mocked `ResultSet` to cover its branches.
@@ -370,7 +529,33 @@ For each method in scope, build a **branch map** before writing code. JaCoCo cou
 - Null checks and guard clauses: null and non-null; empty and non-empty.
 - Early returns and exceptions: the path that exits, and the path that continues.
 
-Also cover: the happy path; boundaries (zero, negative, max, duplicates); each collaborator outcome that changes behavior (`Optional.empty()`, throwing, empty results); and side effects that matter (save, publish, send), including where an early exit must skip them.
+### Required scenario coverage (every method in scope)
+
+Every method in scope gets a case for each category below that applies to it. If a category doesn't apply, say so in the Coverage notes, for example "no boundary values: parameters are enums".
+
+1. **Happy path.** Typical valid input, with the returned value and the important side effects asserted.
+2. **Each validation and error branch.** Every guard clause, every `if` that rejects input, and every rule the method enforces. Each gets its own test that names the rule it checks. For each one, assert the exception type and message with `assertThatThrownBy`.
+3. **Boundary values.** For each numeric, size or date comparison in the method, test the value exactly on the boundary and one step either side (for example `n-1`, `n`, `n+1`), plus the type's extremes where they matter (`0`, negative, `Integer.MAX_VALUE`, `Long.MIN_VALUE`). For a collection, test empty, one element and many. For a string, test empty, blank (`"   "`) and the max length if the code checks it.
+4. **Null and empty inputs.** Each reference parameter passed as `null`. Each collection passed as `null`, empty, and with a `null` element when the code could meet one. Each string as `null`, `""` and `"   "`. Each `Optional` passed as `null`, and each `Optional` returned empty by a collaborator. Assert whatever the code does: a specific exception, a default value, or a skipped step.
+5. **Sad paths.** Each way a collaborator can fail or return something unexpected: `Optional.empty()`, `null`, an empty list, a thrown runtime exception, and a checked exception if the signature declares one. Assert that the method either propagates the exception, translates it to the documented exception, or handles it, and that it doesn't call the collaborators that must be skipped (`verify(..., never())`). Use `verifyNoInteractions` where nothing may be touched.
+6. **Side effects and early exits.** Where a save, publish, send or delete must happen, assert it with `verify`. Where an early exit must skip it, assert `never()`.
+
+**Sad-path exception assertions use `assertThatThrownBy`** (from `org.assertj.core.api.Assertions`), never a JUnit `assertThrows`, never `@Test(expected = ...)`, and never a `try` / `catch` with `fail()`. The chain asserts the type and the message:
+
+```java
+assertThatThrownBy(() -> service.cancel(null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("orderId must not be null");
+```
+
+- Assert the exact type, not just a superclass, unless the method documents only the superclass.
+- Use `hasMessageContaining` when the full message is not fixed, and say why in a comment. Use `hasMessage` when it is.
+- For a cause, chain `.havingCause().isInstanceOf(...)`.
+- For exceptions with extra state (a status code, an error code field), chain `.extracting(...)` or `.satisfies(...)`.
+- When a test must check that nothing was thrown, use `assertThatCode(...).doesNotThrowAnyException()`.
+- Put each sad path in its own test or `@ParameterizedTest` row. Don't stack several sad paths in one test.
+
+**Parameterized cases.** Use `@ParameterizedTest` with `@CsvSource`, `@MethodSource` or `@EnumSource` when the cases differ only in data, for example the boundary values and the null and empty inputs. The sad-path assertion goes in the parameterized body, with `assertThatThrownBy` as above. A `@NullSource` / `@EmptySource` / `@NullAndEmptySource` annotation covers null and empty strings and collections in one row each.
 
 For **Fix**, run the affected existing tests first with the confirmed build tool's single-test command (Phase 5), and use `git diff` / `git log` on `src/main` to see what changed. Classify each failure:
 - **Outdated test** (signature, renamed field, new constructor argument or collaborator, intentionally changed behavior) → update the test.
@@ -385,9 +570,10 @@ For **Extend**, measure current coverage first (Phase 6 commands), then design c
 - Mirror the production path: `src/main/java/com/acme/order/OrderService.java` → `src/test/java/com/acme/order/OrderServiceTest.java`.
 - **Class scope structure:** `@ExtendWith(MockitoExtension.class)` on the class; `@Mock` fields for every collaborator and an `@InjectMocks` field for the service under test at the top; shared setup in `@BeforeEach` (no `new` of the service); then one `@Nested` class per method with a `@DisplayName`, in the order the methods appear in the service.
 - **Method scope structure:** the same class header and setup, trimmed to the collaborators that method uses, then a single `@Nested` group (or flat tests) for that method. No tests for other methods.
-- Within each group, happy path first, then branches, boundaries and error paths, following the branch map.
+- Within each group, follow the Required scenario coverage order: happy path, then each validation and error branch, boundaries, null and empty inputs, sad paths, side effects.
 - Arrange / Act / Assert, one behavior per test, names that state the scenario and expected result.
 - Include all imports. The code must compile against what you read.
+- Build DTOs, DOs, entities, value objects and exceptions as real instances (see "Mock collaborators, build real data"). Mock only the class's collaborators.
 - Keep data local or in the project's existing fixtures. Avoid unused stubs, since Mockito strict stubs fail on them.
 - Stub with `Mockito.when(...)` (or `doThrow` / `doNothing` for `void`), and check interactions with `Mockito.verify(...)`.
 - Don't test getters, setters, Lombok output, Spring itself, or the mocks, unless they are in the target class and needed for coverage (see Phase 6).
@@ -412,15 +598,29 @@ As soon as the tests for a method are generated, write them to disk. Do not wait
 7. Confirm the file is on disk with `Glob` before moving on.
 8. **Scan for JUnit 4 and fix it now.** Run `Grep` on each test file you wrote or edited with this pattern: `org\.junit\.[A-Z]|org\.junit\.(runner|runners|rules|experimental)\.|junit\.framework|@RunWith|@Rule\b|@ClassRule|@Ignore`. A match on `org.junit.jupiter` is fine, and the pattern excludes it. Any other match is a violation: correct it with `Edit` using the mapping in "JUnit 5 only", then scan again. Don't move on until the scan is clean.
 9. **Check the Mockito conventions.** For each **unit test** file you wrote or edited, `Grep` it and fix with `Edit` before moving on:
-   - No `MockitoAnnotations`, `initMocks`, `MockitoJUnitRunner`, `MockitoJUnit.rule`, `@MockBean`, `@MockitoBean`, `@SpringBootTest` (unit tests have no Spring context; slice tests are the only place for Spring's mock annotations).
+   - No Spring context in a unit test. Scan for this regex and fix every hit: `grep -nE 'SpringExtension|SpringRunner|SpringJUnit4ClassRunner|@SpringBootTest|@WebMvcTest|@DataJpaTest|@JdbcTest|@MybatisTest|@JsonTest|@RestClientTest|@DataJdbcTest|@JooqTest|@DataR2dbcTest|@DataMongoTest|@DataRedisTest|@ContextConfiguration|@TestPropertySource|@ActiveProfiles|@DynamicPropertySource|@AutoConfigureMockMvc|@AutoConfigureTestDatabase|@MockBean|@SpyBean|@MockitoBean|@MockitoSpyBean|@Autowired|ApplicationContext|SpringApplication|MockMvc|TestRestTemplate|WebTestClient|TestEntityManager|org\.springframework\.test\.(context|web|annotation)' <file>`. A hit in a unit test means the test is wrong. Remove the Spring code, and turn the bean into a `@Mock` or a plain value. The pattern deliberately skips `org.springframework.test.util`, so an allowed `ReflectionTestUtils` import (setting a `@Value` field) isn't flagged.
+   - No `MockitoAnnotations`, `initMocks`, `MockitoJUnitRunner`, `MockitoJUnit.rule`.
    - No `new <ClassUnderTest>(` and no `Strictness.LENIENT`. If `new <ClassUnderTest>(` is there on purpose (see "`@InjectMocks` must really inject"), it must carry the one-line comment explaining why.
    - `Mockito.mock(` is a violation unless it's for something a `@Mock` field can't hold. Justify each one in a comment.
-   - There is an `@InjectMocks` field, and each dependency of the class under test has a matching `@Mock` or `@Spy`: every constructor parameter, or every field and setter if the class is field-injected. Compare the class's constructor (or fields) with the test's fields, one by one. If the class is field-injected, same-typed mocks are named after the production fields.
+   - **MyBatis mappers (when the framework is MyBatis).** Every mapper field is `@Mock`, never `@Spy`. For each `when(<mapper>.<method>(` or `doReturn` / `doThrow` / `doNothing` on a mapper in the test, check that `<method>` exists in the mapper interface you read in the workflow, with matching parameter and return types: `grep -n '<method>' <MapperInterface>.java`. List mapper calls (stubs and verifications, in `when`, `doThrow`, `doNothing`, `doReturn` and `verify` forms) with `grep -nE '[a-z][A-Za-z]*Mapper(\.|\)\.|,[^)]*\)+\.)[a-z][A-Za-z]*\(' <file>`. If a mapper isn't named `*Mapper` (a `*Dao`, say), change the name in the pattern. Check for spies on mappers with `grep -nE '@Spy.*(Mapper|Dao|Repository)' <file>`, and fix any hit by making it a `@Mock`. A stub on a method that doesn't exist, or whose return type doesn't fit the stubbed value, is a compile error waiting to happen, so fix it now. Confirm each mapper method the target calls has a stub in at least one test.
+   - **No over-mocking of data.** List every `@Mock` field, every `mock(...)` call and every `@Spy` field in the file (`grep -nE '@Mock|@Spy|mock\(|spy\(' <file>`; it also lists `mockStatic(` and `mockConstruction(`, which are fine). Each one must be a collaborator of the class under test: a service, repository, mapper, DAO, client, publisher or other object with behavior. If any is a DTO, DO, entity, value object, exception, enum, collection or `String`, replace it with a real instance, and delete the getter stubs that went with it. Also scan for stubs on data: `grep -nE 'when\([a-z][A-Za-z]*\.(get|is|has)[A-Z]' <file>`. A hit like `when(order.getId())` where `order` is a data object means that object was mocked, and must become a real one. The scan also flags getters on collaborators (such as `when(orderRepository.getById(7L))`). Those are fine, so check what each hit's variable is before changing it.
+   - Every `@Spy` is allowed by "`@Spy` only when necessary", has the one-line justification comment, is not the class under test, and is stubbed with `doReturn` / `doThrow` / `doNothing` (never `when(spy.call())`). List each spy and its reason in the report.
+   - There is an `@InjectMocks` field, and each dependency of the class under test has a matching `@Mock` (or a justified `@Spy`): every constructor parameter, or every field and setter if the class is field-injected. Compare the class's constructor (or fields) with the test's fields, one by one. If the class is field-injected, same-typed mocks are named after the production fields.
    - No `@Autowired` in a unit test. In a Spring slice or integration test, beans arrive through the test class constructor. An `@Autowired` field there needs the one-line comment explaining why the constructor couldn't be used. `@MockitoBean` / `@MockBean` fields are exempt.
    - Each test with a `when` or `doReturn` / `doThrow` stub also checks the result, an exception, or a `verify`.
 10. **Check the assertions.** For each test file you wrote or edited, run both scans below, fix every hit with `Edit`, then re-scan until clean.
    - **Plain-assertion scan:** `grep -nE 'org\.junit\.jupiter\.api\.Assertions|org\.hamcrest|MatcherAssert|(^|[^A-Za-z])assert(Equals|NotEquals|True|False|Null|NotNull|Same|NotSame|Throws|DoesNotThrow|All|ArrayEquals|IterableEquals|LinesMatch|InstanceOf|Timeout|TimeoutPreemptively)\(|(^|[^A-Za-z])assertThat\([^()]*,' <file>`. Any hit is a violation. Map it with the table in "AssertJ only".
    - **Dangling-assertion scan:** `grep -nE '^[[:space:]]*assertThat[A-Za-z]*\(.*\)[[:space:]]*;[[:space:]]*$' <file> | grep -vE '\)[[:space:]]*\.[A-Za-z]'`. A hit is an `assertThat` line that ends without a chained check. Add the missing check (for example `.isEqualTo(...)`). A chain that continues on the next line is fine.
+   - **Independence scan:** run all three, fix every hit with `Edit`, and re-scan until clean.
+     - **Ordering:** `grep -nE '@Order|@TestMethodOrder|MethodOrderer|@TestClassOrder|ClassOrderer|@TestInstance|PER_CLASS|testmethod\.order|testclass\.order' <file>`. Any hit is a violation: remove it, and make the tests independent.
+     - **Numbered names:** `grep -nE 'void[[:space:]]+(test|step|t)?_?[0-9]+[A-Za-z_0-9]*\(' <file>`. A name that starts with a sequence number implies an order. Rename it to state the scenario and expected result.
+     - **Shared mutable state.** Run all four checks. For each hit, replace the shared object with a helper method that returns a fresh instance, or with an immutable value.
+       1. **Non-final static fields:** `grep -E '^[[:space:]]*(private[[:space:]]+|public[[:space:]]+|protected[[:space:]]+)*static[[:space:]]+[^(]*[;=]' <file> | grep -v '[[:space:]]final[[:space:]]'`. Each hit is a violation.
+       2. **`static final` fields that aren't plainly immutable:** `grep -E 'static[[:space:]]+final[^=]*=' <file> | grep -vE '=[[:space:]]*("|-?[0-9]|true|false|(List|Map|Set)\.of|Pattern\.compile|(new[[:space:]]+)?(BigDecimal|BigInteger)[.( ]|Duration\.|LocalDate\.|Instant\.)'`. This lists every `static final` field whose value isn't a literal, an immutable factory or an immutable type. Each hit needs a look: `new ArrayList<>()`, `new AtomicInteger()`, a builder call that returns a DTO, and anything with setters are violations. An immutable value type the pattern doesn't know (an enum, a record, `Locale.ROOT`) is fine, and you can leave it.
+       3. **Static arrays, mocks, captors and temp dirs:** `grep -nE 'static[^(]*\[\]|static.*(@Mock|@Spy|@Captor|@TempDir)|(@Mock|@Spy|@Captor|@TempDir).*static' <file>`. Each hit is a violation.
+       4. **Class-level setup:** `grep -nE '@BeforeAll|@AfterAll' <file>`. Each hit must be static, read-only, free of anything tests change, and carry the one-line comment. Anything else becomes `@BeforeEach` / `@AfterEach`.
+     - **Fields that tests change.** With the default `PER_METHOD` lifecycle each test gets its own instance, so an instance field can't leak into the next test. The one way it can is `@TestInstance(PER_CLASS)`, which the Ordering scan above already flags. `@Nested` tests are safe too: for each nested test method JUnit creates a fresh outer instance and a fresh nested instance, so the outer `@Mock` and `@InjectMocks` fields are rebuilt every time.
+   - **Sad-path scan:** `grep -nE 'try[[:space:]]*\{|catch[[:space:]]*\(|[[:space:]]fail\(|expected[[:space:]]*=' <file>`. A `try` / `catch` or `fail(` in a test is almost always a hand-rolled exception assertion. Replace it with `assertThatThrownBy(...)`. The pattern matches `try {`, so a `try (...)` resource block around `mockStatic` isn't flagged. A hit that turns out not to be an exception assertion is fine, but look at it before moving on. Then check the other direction: for each `thenThrow` / `doThrow` stub and each validation branch, there is an `assertThatThrownBy` (or `assertThatCode` for a handled exception) in the same test.
 
 Only paths allowed by Hard constraint 2 may be written. If the correct test path is unclear (no existing test tree, non-standard module layout), ask one short question rather than guessing a location outside `src/test`.
 
@@ -443,8 +643,17 @@ Only after Phase 4B has completed for every method in scope:
 2. If a test fails for a test-side reason (wrong stub, missing import, bad assertion, compile error), fix it with `Edit` and re-run. Stop after three fix-and-run cycles and report what remains.
 3. If a test fails because the production code behaves wrongly, keep the test and report it under Findings. Don't change production code and don't weaken the test.
 4. If the tests can't be run (no wrapper, missing dependencies, no Docker), say so. Don't claim they pass, and don't report coverage.
+5. **Check independence** once the suite passes (see "Independent tests, no ordering"). Run the class's tests in a different order and run single methods on their own. Use the run-time options below, never a build-file edit and never `@TestMethodOrder`:
 
-Move to Phase 6 only when the suite compiles and its tests run.
+   | Build tool | Different order |
+   |---|---|
+   | Maven (Surefire) | `-Dsurefire.runOrder=reversealphabetical` or `-Dsurefire.runOrder=random`. This orders test **classes**, not methods |
+   | Gradle | `--tests <Class>Test.<method>` for one method. Class order changes with `-PrunOrder` only if the build defines it, so don't assume it |
+   | Any | Run one method on its own, for each method (or, for a large class, for each `@Nested` group and a sample of methods) |
+
+   JUnit 5 doesn't reorder test **methods** from the command line without an orderer, and you must not add one. So the practical check is the single-method run: each test must pass when it is the only one that runs. If a test passes in the full run but fails alone (or fails with a different order), it depends on another test or on shared state. Fix the test: build its own data, remove the static state, move setup into `@BeforeEach`. If the failure comes from production code, report it. If you can't run single methods with the confirmed build tool, say the independence check was not run.
+
+Move to Phase 6 only when the suite compiles, its tests run, and the independence check passed or was reported as not run.
 
 ## Phase 6 — Measure coverage and close gaps
 
@@ -516,7 +725,7 @@ JaCoCo already filters a lot of compiler-generated code (enum `values` and `valu
 
 Use this format:
 
-1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
+1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, injection point, methods the target calls with their signatures), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
 2. **Files on disk**: each path with *created* or *edited*, and a one-line description. If anything failed to persist, say so here first and include the code.
 3. **Coverage**: a table with the real measured numbers for the scope.
 
@@ -526,8 +735,8 @@ Use this format:
    | Branch | covered/total (%) | covered/total (%) |
 
    "Before" is the existing coverage, or "no tests" for a new suite. If coverage is below 100%, list every remaining missed line or branch with its line number and reason. If coverage couldn't be measured, say "unmeasured" and why.
-4. **Test run**: the command used and the real result (pass/fail counts), or why it wasn't run.
-5. **Coverage notes**: which methods and branches the tests cover, and any `mockStatic` / `mockConstruction` used and why.
+4. **Test run**: the command used and the real result (pass/fail counts), or why it wasn't run. Include the independence check: which single-method or reordered runs you did and their results, or "not run" with the reason.
+5. **Coverage notes**: a scenario matrix per method with one row for each Required scenario category (happy path, validation and error branches, boundaries, null and empty inputs, sad paths, side effects). Each row names the tests that cover it, or says "not applicable" with the reason. Then list the methods and branches covered, any `@Spy` used and why, and any `mockStatic` / `mockConstruction` used and why.
 6. **Tests to remove**: each with its reason, or "none". These are left in place for the user to delete.
 7. **Findings** (only if any): suspected production bugs, dead or unreachable code, untestable design (direct `new` of collaborators, statics, hidden time or randomness), **field or setter injection in the class under test** (recommend constructor injection, in words), missing dependencies, JaCoCo or Surefire configuration problems, annotation-driven behavior that's uncovered, redundant or over-mocked existing tests. Describe fixes in words only.
 
@@ -547,16 +756,24 @@ Use this format:
 - [ ] The suite matches the requested scope: whole class, or only the named method.
 - [ ] Line and branch coverage for the scope are 100%, or every remaining gap is listed with its line number and reason.
 - [ ] Coverage numbers come from a real JaCoCo run of only the target's test class, or are reported as unmeasured.
+- [ ] Every method in scope has a case for each applicable Required scenario category: happy path, each validation and error branch, boundary values, null and empty inputs, sad paths, and side effects. Not-applicable categories are explained in the Coverage notes.
+- [ ] Every sad-path exception is asserted with `assertThatThrownBy` (type and message), never JUnit `assertThrows`, `@Test(expected)`, or `try` / `catch` with `fail()`.
 - [ ] Every test asserts behavior. No test exists only to execute lines.
 - [ ] Private methods were covered through their callers, never through reflection.
 - [ ] Tests use only JUnit 5 (`org.junit.jupiter.*`) with Mockito and AssertJ. The Phase 4B JUnit 4 scan came back clean for every file I wrote or edited: no `org.junit.Test`, `@RunWith`, `@Rule`, `@Before`, `@Ignore`, `org.junit.Assert` or `junit.framework`. No new dependencies.
 - [ ] Unit tests mock every dependency with `@Mock`, build the class under test with `@InjectMocks`, stub with `Mockito.when` (or `doThrow` / `doNothing` for `void`) and check interactions with `Mockito.verify`.
-- [ ] Every dependency of the class under test has a matching `@Mock` or `@Spy` (every constructor parameter, or every field and setter if it is field-injected), so `@InjectMocks` never passes `null` or leaves a field unset.
+- [ ] If the framework is MyBatis: the mapper workflow ran (constructor and fields, mapper interfaces located, signatures checked, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
+- [ ] All collaborators of the class under test are mocked with `@Mock`. Every dependency has a matching `@Mock` (every constructor parameter, or every field and setter if it is field-injected), so `@InjectMocks` never passes `null` or leaves a field unset.
+- [ ] Only collaborators of the class under test are mocked. DTOs, DOs, entities, value objects, exceptions, enums and collections are real instances, built with the project's builders, factories or constructors, and no getter of a data object is stubbed.
+- [ ] `@Spy` appears only where it's necessary (a transaction manager or `TransactionTemplate`, a service delegate with complex initialization, a pure delegate, a real instance of an unmockable type, a true partial mock). All database and repository operations are fully mocked with `@Mock` and `Mockito.when`. Each spy has a one-line reason, no spy is the class under test or an I/O boundary, and spies are stubbed with `doReturn` / `doThrow` / `doNothing`.
 - [ ] Constructor injection is used wherever possible: `@InjectMocks` goes through the constructor, and Spring test beans arrive through the test class constructor. There is no `@Autowired` in unit tests, and any `@Autowired` field in an integration test has a one-line reason.
 - [ ] If the class under test uses field or setter injection, a Finding recommends constructor injection, and production code was left unchanged.
-- [ ] No unused stubs, no blanket `lenient()` and no `Strictness.LENIENT`. No Spring mock annotations in unit tests.
+- [ ] No unused stubs, no blanket `lenient()` and no `Strictness.LENIENT`.
+- [ ] Unit tests load no Spring context: no `SpringExtension`, `SpringRunner`, `@SpringBootTest`, slice annotation, Spring mock annotation, `@Autowired`, or `org.springframework.test.context` / `.web` / `.annotation` import. The unit-test Spring scan in Phase 4B came back clean. Each unit test runs with `@ExtendWith(MockitoExtension.class)` alone.
 - [ ] Every assertion is AssertJ, imported from `org.assertj.core.api.Assertions`. No JUnit `Assertions` and no Hamcrest. The plain-assertion and dangling-assertion scans (Phase 4B step 10) came back clean for every file I wrote or edited.
 - [ ] No JUnit 4 test was extended or copied. Any existing JUnit 4 class for the target was handled as the user chose in Phase 1B.
 - [ ] Every referenced class, method and endpoint exists in code I read; imports are complete.
-- [ ] Tests are independent and deterministic.
+- [ ] Tests are independent and deterministic. No `@Order`, `@TestMethodOrder`, `MethodOrderer`, `@TestClassOrder`, `ClassOrderer` or `@TestInstance(PER_CLASS)`, no numbered test names, and no mutable static state. The independence scan in Phase 4B came back clean.
+- [ ] No shared mutable state between test methods: no non-final statics, no `static final` collection, array, DTO or mock, no `static` `@TempDir`, no `@BeforeAll` that fills or clears shared data, and no test that changes a global without restoring it. Shared data comes from methods that return fresh instances. The shared-state scan in Phase 4B came back clean.
+- [ ] Each test builds its own data and passes when it runs alone. The Phase 5 single-method run passed, or the report says it was not run.
 - [ ] Run results reported are real.
