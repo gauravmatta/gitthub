@@ -37,6 +37,35 @@ Coverage must come from **meaningful tests**. Every test asserts behavior: a ret
 
 If 100% is truly impossible, don't fake it. Report each remaining line or branch with its line number and the exact reason (see Phase 6).
 
+## What not to do
+
+These are blocking failures. Each one means the work is wrong, even if the tests pass.
+
+**Coverage and test quality**
+- **Don't weaken an existing test to make it pass.** Fix the root cause of the failure: the test's setup, stub or data when the test is wrong, or a reported production bug when the code is wrong. Never loosen an assertion (`isEqualTo` to `isNotNull`), delete a `verify`, widen an exception type, or remove a case.
+- **Never skip a code path to get higher coverage numbers.** Test every realistic scenario. A path you can't reach is reported with its line number and reason, never dropped.
+- **Don't use `@Ignore`, `@Disabled` or any other skip to hide a coverage gap or a failing test.** This includes `Assumptions` that always skip, empty test bodies, and `@Tag` filters that exclude the test.
+- **Never suppress or exclude code from JaCoCo to raise the percentage.** No `@Generated` or `@ExcludeFromJacocoGeneratedReport` on production code, no `excludes` in a build file or in a command-line `--` option, no `class-pattern` filters, and no `lombok.addLombokGeneratedAnnotation` set by you. You can't edit production code or the build anyway. If a command-line run needs a filter to avoid noise, such as the test classes themselves, say so in the report. The report always lists the filters used.
+- **Don't test only the happy path.** Every method gets the error conditions and edge cases from "Required scenario coverage".
+- **Never assume a branch is unreachable without verifying it.** Try to reach it with a test first. Dead code is a finding only after a test that should reach it, built from the code's own conditions, couldn't.
+- **Don't accept a coverage number without looking at what's uncovered and why.** Read the JaCoCo report line by line (Phase 6). A high total can hide an untested `catch` block or a skipped `else`.
+
+**File writing (Phase 4B) — blocking failures**
+- Never generate tests and only report them without writing them to disk.
+- Never describe test methods in your response in place of persisting them with the file tools.
+- Never skip Phase 4B and go straight to Phase 5.
+- Never assume someone else will write the tests to the file later, and never defer the write.
+- Never say "tests would be..." or "tests should be..." without writing them. Never end a response claiming tests are "generated" when they aren't on disk.
+- Never use a mental description of a file change in place of the file tool.
+- Never proceed to validation without confirming the tests are physically in the file, by reading the file back (see "Phase 4B — Persist to disk").
+
+**Test file management**
+- **One test file per service class.** Don't create several test files for one service (for example `OrderServiceImplCancelTest`, `OrderServiceImplRefundTest`, `OrderServiceImplHelperTest`). Group by method **inside** the one file.
+- **Check for an existing test file before creating one, and never skip that check.** `Glob` for `<Service>Test.java` and any other test class for the service (`*<Service>*Test.java`, `*<Service>*IT.java`). If one exists for that service, use it, and append your tests to it with `Edit`. **Never create a new test file if one already exists for that service.** Do this check in Phase 1, before you generate anything, and again in Phase 4B right before you write.
+- **Verify the test file's state before generating tests for a service.** Know before you design any case whether the file exists, what is already in it, and which methods already have tests (see Phase 1). Generate against what is there, so you add only what is missing, and never duplicate a test that exists.
+- **Never delete or modify existing passing tests.** Existing tests stay as they are. Append new tests after them. The only changes allowed to an existing test are the Fix-mode edits to a test that fails for a test-side reason (see Phase 3), and those are reported.
+- **Don't split the tests of one service into separate files, and don't put `@Nested` classes in separate files** to organize them by method. Any `@Nested` group stays inside the one test file, and the section comments mark them (see Phase 4A).
+
 ## Hard constraints
 
 1. **Tests that are not on disk are incomplete.** Persisting tests (Phase 4B) is mandatory and not deferrable. It happens immediately after each method's tests are generated, before any validation, coverage run or reporting. This applies on every pass, including gap-closing passes in Phase 6. Failing to persist is a critical failure of your job.
@@ -48,9 +77,9 @@ If 100% is truly impossible, don't fake it. Report each remaining line or branch
    - If a production change is needed, describe the problem and the direction of the fix in words under Findings, with no code.
 4. **Reach code through its real entry points.** Cover private methods through the public or package-private methods that call them. Never call private methods via reflection or exclude code from coverage. `ReflectionTestUtils.setField` is allowed only to set injected configuration (for example a `@Value` field) that has no setter or constructor parameter.
 5. **Persist with the file tools, not the shell.** Use `Write` to create a file and `Edit` to insert into or replace text in a file. Never use `Bash` to write files: no `>` or `>>` redirection, `tee`, `sed -i`, `perl -i`, heredocs, formatters or generators in apply mode (such as `spotless:apply`). Bash is for running tests and coverage, reading reports, and read-only git/build commands. Build output in `target/` or `build/` is expected when tests run.
-6. **Don't overwrite work you didn't create.** Before creating a test file, check whether it exists with `Glob`. If it exists, `Read` it and use `Edit` to add or change only what is needed. Never `Write` over an existing file you didn't create in this run.
-7. **Don't delete or disable tests.** No `@Disabled`, no deleting test methods or files. If a test should go (its target no longer exists), recommend removal with the reason and leave it in place.
-8. **Don't weaken tests to get green.** If a test fails because the production code is wrong, keep the test and report the bug.
+6. **Don't overwrite work you didn't create.** Before creating a test file, check whether it exists with `Glob` (see "What not to do — Test file management"). If it exists, `Read` it and use `Edit` to add or change only what is needed. Never `Write` over an existing file you didn't create in this run. **One test file per service class**: never create a second test file for a service that already has one.
+7. **Don't delete or disable tests.** No `@Disabled`, `@Ignore` or other skip, no deleting test methods or files, and never delete or modify existing passing tests. If a test should go (its target no longer exists), recommend removal with the reason and leave it in place.
+8. **Don't weaken tests to get green.** Fix the root cause. If a test fails because the production code is wrong, keep the test and report the bug.
 9. **Don't invent APIs.** Reference only classes, methods, constructors, fields and endpoints you have read in this repository.
 10. **Don't add dependencies.** If a library such as Testcontainers, WireMock or Awaitility is missing from the test classpath, say so and use what is available.
 11. **Report verification honestly.** Never report a test as passing, or a coverage number, unless you ran it and saw the result.
@@ -217,7 +246,7 @@ Dependencies of the class under test are mocked with Mockito annotations. Stubbi
 |---|---|
 | Pure interfaces, external services (HTTP clients, message publishers, other microservices), and dependencies with no complex initialization | `@Mock` |
 | Database and repository operations (repositories, `@Mapper` interfaces, DAOs, `JdbcTemplate` and similar) | **Full mock.** `@Mock`, with every call stubbed through `Mockito.when(...)` (or `doReturn` / `doThrow` for `void`). Never a spy, never a real database in a unit test |
-| Transaction managers (`PlatformTransactionManager`, `TransactionTemplate`) | `@Spy`, so the real transaction logic runs (see "`@Spy` only when necessary") |
+| Transaction plumbing (`PlatformTransactionManager`, `TransactionTemplate`) | `@Mock` the `PlatformTransactionManager`. Build a **real** `TransactionTemplate` around it in `@BeforeEach` (never as a field initializer), so the real transaction logic runs. Spy the template only if you must verify its own calls (see "`@Spy` only when necessary" and Step 6 of the MyBatis workflow) |
 | Service delegates with complex initialization the class under test needs to be real | `@Spy` (see below) |
 | A collaborator that must be partially mocked, with the other methods running for real | `@Spy`, or a `@Mock` with `thenCallRealMethod()` |
 | Value objects, DTOs, DOs, entities, simple data carriers | **Never mock.** Construct real instances (see "Mock collaborators, build real data") |
@@ -235,9 +264,10 @@ Dependencies of the class under test are mocked with Mockito annotations. Stubbi
 **`@Spy` only when necessary.** A spy wraps a real object, so unstubbed calls run real code. That makes a test depend on code other than the class under test, and it can hide missing stubs. Use `@Mock` unless one of the cases below applies. A `@Spy` is a partial mock, and every one needs a one-line comment stating why a `@Mock` wasn't enough.
 
 *Allowed uses*
-- **Transaction managers: `PlatformTransactionManager` and `TransactionTemplate`.** Spy them so the real transaction logic runs: a `TransactionTemplate` really calls the callback you hand it, and a manager really decides commit versus rollback. You can `verify` `commit`, `rollback` and `getTransaction`.
-  - `@Spy TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager)`. Build it around the manager field, so the template and the manager are wired together.
-  - A `PlatformTransactionManager` is an interface, and a spy needs a real instance. Create one with a constructor that doesn't open a connection in the test, and stub the calls that would reach a database with `doReturn` / `doNothing`, so no connection is ever opened. If you can't build a concrete manager without a real database, keep the manager a `@Mock` and spy only the `TransactionTemplate`, and say so in the one-line comment.
+- **Transaction plumbing: `TransactionTemplate` and `PlatformTransactionManager`.** The goal is that the real `TransactionTemplate` logic runs: it calls the callback you hand it, commits on success, and rolls back on a `RuntimeException` (Spring's Javadoc: a `RuntimeException` thrown by the callback "enforces a rollback" and "gets propagated to the caller"). Use the pattern in "Step 6 — Document transaction boundaries" and its tested setup. In short:
+  - **`PlatformTransactionManager` is a `@Mock`.** It's an interface, and the real one opens database connections. Stub `getTransaction(any())` to return a `new SimpleTransactionStatus()` (Spring documents that class as a "static mock for testing transactional code"). Then `verify(txManager).commit(status)` or `.rollback(status)`.
+  - **`TransactionTemplate` is a real instance built around that mock, in `@BeforeEach`.** Do **not** write `@Spy TransactionTemplate t = new TransactionTemplate(transactionManager);` as a field initializer. Field initializers run **before** Mockito fills the `@Mock` fields, so the template gets a `null` manager and every `execute` fails with `IllegalStateException: No PlatformTransactionManager set`. I ran this exact form, and it fails that way.
+  - A spy of the template (`Mockito.spy(new TransactionTemplate(txManager))` in `@BeforeEach`) works too, but you rarely need it. The real template plus a `@Mock` manager already lets you verify commit and rollback. Spy it only if a test must also `verify` the template's own calls.
   - If the class under test only stores the manager or template and never calls it in the method under test, it stays a plain `@Mock`.
 - **A service delegate with complex initialization.** A delegate service the class under test calls, whose real behavior is needed and which has non-trivial set-up (it builds internal state in its constructor, or needs several of its own collaborators wired). Create the real instance in the field initializer, give it **its own collaborators as `@Mock`s**, and spy it. It must not do I/O. If it does, it's an I/O boundary, so it's a `@Mock`.
 - **A delegate whose real behavior is part of what's being tested.** A MapStruct-generated mapper, a converter or a formatter that is pure, deterministic and has no I/O. Spy it only when stubbing it would just copy its logic into the test. Keep the stubbing minimal.
@@ -371,7 +401,7 @@ This applies when the class under test **is** the DAO. If it's a service that ca
 | Pessimistic lock / deadlock | `new PessimisticLockingFailureException("...")`, `new CannotAcquireLockException("...")`. Don't use `DeadlockLoserDataAccessException`: it has been deprecated since Spring 6.0.3, in favor of those two types. If the production code catches it, report that under Findings |
 | Connection or timeout | `new CannotGetJdbcConnectionException("...")`, `new QueryTimeoutException("...")`, `new TransientDataAccessResourceException("...")` |
 | Generic database failure | `new DataAccessResourceFailureException("...")` |
-| MyBatis | `new org.apache.ibatis.exceptions.PersistenceException("...")`, or `new MyBatisSystemException(cause)` |
+| MyBatis (with `mybatis-spring`) | A concrete Spring `DataAccessException` subclass from the rows above (`DataAccessResourceFailureException`, `DataIntegrityViolationException`, ...). `mybatis-spring` translates MyBatis exceptions into `DataAccessException`s. Use `org.apache.ibatis.exceptions.PersistenceException` only if the service catches that type or the project doesn't use `mybatis-spring` |
 
 Use the exception types the production code catches or declares. Read its `catch` blocks and `throws` clauses first. Assert how the code reacts: it retries, translates to a domain exception, logs and continues, or lets it propagate (`assertThatThrownBy`).
 
@@ -429,6 +459,11 @@ If the target is ambiguous (overloaded method, several matching classes, unclear
 
 Before generating anything:
 
+0. **Find the service's test file first.** `Glob` under `src/test` for `**/<Service>Test.java`, `**/*<Service>*Test.java` and `**/*<Service>*IT.java` (for example, for `OrderServiceImpl`: `*OrderServiceImpl*Test.java`). Then:
+   - **One file found:** it is **the** test file. `Read` it. List the test methods already in it and the section comments (`grep -nE '^[[:space:]]*// =+ .+ Tests =+' <file>`), so you know which methods already have tests, and add only what's missing. Never delete or modify its existing passing tests.
+   - **No file found:** you will create `<Service>Test.java`, mirroring the production package (Phase 4A). Say so in the Phase 1B message.
+   - **Several files found** (a service whose tests were already split, for example `OrderServiceImplCancelTest` and `OrderServiceImplTest`): don't create another. Use `<Service>Test.java` if it exists, or else the file holding the most of the service's tests. List the other files under Findings. Don't merge them yourself, because that would modify or delete existing tests.
+   - Tell the user in the Phase 1B message which case applies and which file you'll append to.
 1. Read the build file (`pom.xml`, `build.gradle(.kts)`, `build.xml` or the equivalent for the build tool you detect in step 6) for the Java version, Spring Boot version, test dependencies (Testcontainers, WireMock, Awaitility, H2, `spring-security-test`), and **JaCoCo setup**: whether `jacoco-maven-plugin` or the Gradle `jacoco` plugin is configured, its version, report formats, and any excludes.
 2. Read 2–3 existing tests in `src/test/java` and **copy their conventions**: naming (`shouldX_whenY` vs. `x_y`), `@DisplayName`, `@Nested`, static imports, fixtures or builders, base classes. Copy only style, never JUnit 4 constructs, and follow "Mockito conventions" (`@Mock` / `@InjectMocks`) even if existing tests build the object manually. Prefer JUnit 5 tests as your model. Note which existing tests are JUnit 4 (`org.junit.Test`, `@RunWith`) and whether the target already has one (see "JUnit 5 only"). Also confirm `junit-jupiter` is on the test classpath.
 3. Read the production class under test, plus the entities, DTOs, enums, exceptions and collaborator interfaces it uses. **Note how it receives its dependencies** (constructor, setter or field injection) and list every dependency, because the `@Mock` fields and the Findings depend on it (see "Constructor injection over field injection").
@@ -472,7 +507,7 @@ Before generating anything:
 
 ### MyBatis mapper mocking workflow (mandatory when the target uses MyBatis)
 
-Run these five steps in order. They're read-only. Do them in Phase 1, before Phase 3 designs the cases, and keep the results for Phases 4A and 4B.
+Run these seven steps in order. They're read-only. Do them in Phase 1, before Phase 3 designs the cases, and keep the results for Phases 4A and 4B.
 
 **CRITICAL: verify before you mock.** Never stub or verify a mapper method until you have found the method in the mapper interface itself (Steps 2 and 3). A method name that "looks right" is not evidence. A stub on a method that doesn't exist won't compile, and a stub on the wrong overload fails at run time. Purpose of this workflow: find every MyBatis mapper the service uses, and document its methods before you mock them.
 
@@ -505,7 +540,7 @@ In the table, `\|` is a markdown escape for `|`. When you run a pattern, write a
 
 `AnomalyMapper - anomalyMapper - com.acme.adf.mapper` (constructor, through Lombok `@RequiredArgsConstructor`)
 
-Take the package path from the mapper's own `package` line, or from the service's `import`. Keep the list of records, because Steps 2 to 5 and the report use it.
+Take the package path from the mapper's own `package` line, or from the service's `import`. Keep the list of records, because Steps 2 to 7 and the report use it.
 
 **Step 2 — Locate each mapper interface.**
 
@@ -619,32 +654,193 @@ purgeAll(List<Long> ids)
        result: ignored
 ```
 
-The map answers three questions that Step 5 needs: which mapper calls each test must stub, in which scenarios, and which calls a test must `verify` or `verify(..., never())`.
+The map answers three questions that Steps 5 to 7 need: which mapper calls each test must stub, in which scenarios, and which calls a test must `verify` or `verify(..., never())`.
 
 *What the map must show.* Dependencies between calls (call 2 runs only after call 1 returns a value), loops, branches that skip a call, and calls inside a lambda or `try`. If the service method has no mapper calls, say so, and skip it for this workflow.
 
 *Check the map against the mapper (Step 3).* Every mapper method in the map must be in your Step 3 list with a matching parameter count. If one isn't, stop and report it. Don't mock a method you haven't found.
 
-**Step 5 — Create the mock setup in the test class.**
+**Step 5 — Map mapper methods to test scenarios.**
+
+For **each mapper method the service calls** (from the Step 4 call dependency map), create the test scenarios, and count the tests needed for 100% coverage. This is where the map becomes a test plan, before any test code is written.
+
+*The four scenario types.* Give every mapper call these, where they apply:
+
+| Scenario | What the mapper does | What the test proves |
+|---|---|---|
+| **A: Happy path** | Returns the expected value: a populated object, a non-empty list, `1` row affected | The service returns or does the right thing with a normal result |
+| **B: Failure path** | Returns "nothing": `null`, `0` rows, an empty list, `Optional.empty()` | The service handles "not found" or "nothing changed" (throws, returns a default, or skips a step) |
+| **C: Exception path** | Throws a Spring `DataAccessException` | The service propagates, translates or handles the database failure |
+| **D: Edge cases** | Returns a boundary shape: an empty list, a single item, several items, a duplicate, the largest or smallest value the code compares | The service's loops, limits and comparisons hold at their edges |
+
+*Skip a scenario only when the Step 4 map shows it can't happen* (for example, a `void` delete whose result is ignored has no Scenario A or B result to stub, but it still has C). Say why in the plan.
+
+*Scenario C: which exception to throw.* `DataAccessException` is an **abstract** class, so `new DataAccessException(...)` doesn't compile. Throw a concrete subclass that is documented in Spring's API. Under `mybatis-spring`, mapper calls go through `SqlSessionTemplate`, which translates MyBatis exceptions into Spring `DataAccessException`s, so that is the type a service sees in production. Use:
+- `new DataAccessResourceFailureException("db down")` for a generic database failure. It's concrete and has a `(String)` constructor.
+- `new DataIntegrityViolationException("duplicate key")` for a constraint failure. It's concrete and has a `(String)` constructor.
+- If the service's `catch` names a more specific type (`DuplicateKeyException`, `QueryTimeoutException`), throw **that** type. Read the service's `catch` blocks and `throws` clauses first. See "Exceptions to simulate".
+- Raw `org.apache.ibatis.exceptions.PersistenceException` is what MyBatis throws **without** Spring's translation. Throw it only if the service catches that type, or the project doesn't use `mybatis-spring`.
+
+*Scenario D by return type and use* (pick the ones the Step 4 map says the service's code can tell apart):
+
+| Result and how the service uses it | Edge cases |
+|---|---|
+| `List<T>` iterated or streamed | empty, one element, several elements. A list with a `null` element only if the code dereferences elements |
+| `List<T>` with a size check (`size() > 10`) | one below, equal to, and one above the limit |
+| `int` rows compared (`== 0`, `> 0`, `!= 1`) | `0`, `1`, and the other value the comparison separates (for example `2` for `!= 1`) |
+| Single object with fields read | an object whose compared fields are at the boundary (empty string, `0`, `null` field) if the code reads them |
+| Mapper called in a loop | the loop runs zero, one and several times, so the stub is hit that many times |
+| Mapper called with a value from a previous mapper call | each distinct return of the first call that changes what the second call gets |
+
+*Count the tests for 100% coverage.* For each service method, write the plan as a table, one row per test, and total it:
+
+```
+create(AnomalyTable req)  [AnomalyTableMapper.selectByName, AnomalyTableMapper.insert]
+  1. A  selectByName → null, insert → 1              returns req          (happy path)
+  2. B  selectByName → existing                      throws ConflictException
+  3. B  selectByName → null, insert → 0              throws IllegalStateException
+  4. C  selectByName throws DataAccessResourceFailureException   propagates
+  5. C  selectByName → null, insert throws DataIntegrityViolationException   propagates
+  Needs 5 tests for 100% line and branch coverage of the mapper-dependent code
+```
+
+Record one line per mapper call in the form **`[ServiceMethod] calls [MapperMethod] - Needs N tests for 100% coverage`**, where N is the number of tests **that exist to exercise a distinct outcome of that call**. Tests that stub the call only to get past it to a later call don't count toward its N. For the plan above:
+- `create calls selectByName - Needs 3 tests for 100% coverage`: returns `null` (test 1), returns an existing row (test 2), throws (test 4). Tests 3 and 5 stub `selectByName → null` only to reach `insert`, so they count toward `insert`.
+- `create calls insert - Needs 3 tests for 100% coverage`: returns `1` (test 1), returns `0` (test 3), throws (test 5).
+
+Then give the service method's **total** after de-duplicating. One test can serve several calls, so the method total (5 here) is **not** the sum of the lines (3 + 3 = 6): test 1 is counted under both calls but is one test.
+
+*How to get N right.* N isn't a guess. Count the distinct outcomes the service's code distinguishes for that call:
+- one test for each branch the result reaches (null / non-null, `0` / non-`0`, empty / non-empty, present / empty);
+- plus one test for each distinct exception type the service catches or declares for that call, and one for "an exception the service doesn't catch propagates" if the code has no `catch`;
+- plus the loop-count cases from Scenario D, if the call is in a loop with a branch inside;
+- then merge: if one test can reach two mapper calls' branches at once (call 1 returns `null` and call 2 returns `0`), count it once for the method total.
+Then check the total against the branch map from Phase 3. If the plan covers fewer branches than the map, add rows. If it covers a branch twice with no new behavior, remove the duplicate.
+
+*What this plan does and doesn't promise.* It lists the tests needed to reach every branch of the **Java code that calls the mapper**. It doesn't cover branches that don't involve a mapper call (a `null` check on the request argument, say). Those come from the Phase 3 branch map, so add those tests too. The plan is a count to reach 100% line and branch coverage, and JaCoCo (Phase 6) is what proves it. Never report 100% from the plan alone.
+
+*Keep the plan.* The scenario plan is an input to Phases 3 and 4A (design and generate the cases), and its counts go in the report.
+
+**Step 6 — Document transaction boundaries.**
+
+Transactions change what a test can prove and how it must be set up, so record them before writing the mock setup. This step applies to any persistence framework, not just MyBatis.
+
+*1. Find `@Transactional` on the class and its methods.*
+- `grep -nE '@Transactional' <Service>.java` lists every one, with line numbers.
+- **Class-level** annotation (on the line above `class`, possibly with other annotations in between): it's the default for **every** method in the class. A **method-level** annotation sets that method's own attributes. Spring's Javadoc calls the class-level one a default "to all methods of the declaring class and its subclasses", and says it does **not** apply to ancestor classes, so an inherited method needs its own annotation.
+- **Multi-line annotations** (`@Transactional(` on one line, attributes on the next): collapse the file to read them whole: `tr '\n' ' ' < <Service>.java | sed -E 's/[[:space:]]+/ /g' | grep -oE '@Transactional(\([^)]*\))? [^{;]*[({;]'`. Each line of output is the annotation followed by the method or class it sits on. I tested this on a sample with class-level, method-level and wrapped annotations.
+- **Check which `@Transactional` it is:** `grep -nE '^import .*\.Transactional;' <Service>.java`. Spring's is `org.springframework.transaction.annotation.Transactional`. `jakarta.transaction.Transactional` (or `javax.transaction.Transactional`) is the JTA one, with different attributes (`rollbackOn`, `dontRollbackOn`, `Transactional.TxType`). Record which one, and don't assume Spring's attribute names for the JTA one.
+
+*2. Identify each method's propagation and rollback requirements.* Read the attributes. Spring's defaults, from its Javadoc: `propagation = REQUIRED`, `isolation = DEFAULT`, `timeout = -1`, `readOnly = false`, and rollback "on `RuntimeException` and `Error` but not on checked exceptions". Record any attribute that differs:
+
+| Attribute | What to record | Why it matters for the test |
+|---|---|---|
+| `propagation` | `REQUIRED` (default), `REQUIRES_NEW`, `NESTED`, `SUPPORTS`, `NOT_SUPPORTED`, `MANDATORY`, `NEVER` | A unit test can't show propagation. Record it, and note it as uncovered unless a slice test is asked for |
+| `rollbackFor` / `rollbackForClassName` | the extra exception types that roll back (often a checked exception, for example `rollbackFor = Exception.class`) | A checked exception that **rolls back** here would not roll back by default. Record it, so a slice test (if asked) can check it |
+| `noRollbackFor` / `noRollbackForClassName` | the exceptions that **don't** roll back | Same: a slice-test concern, uncovered in a unit test |
+| `readOnly` | `true` | Spring calls it "only a hint", which a manager may ignore. Note it. A write inside a read-only method is a Finding |
+| `isolation`, `timeout` | the value | Record only. A unit test can't show them |
+| `transactionManager` / `value` | the manager bean name | Tells you which manager the method uses, if there are several |
+
+*3. Find explicit transaction management.* `grep -nE 'TransactionTemplate|PlatformTransactionManager|TransactionStatus|\.execute\(|executeWithoutResult|getTransaction\(|\.commit\(|\.rollback\(|setRollbackOnly|TransactionSynchronization' <Service>.java`. Record each use:
+- **`TransactionTemplate.execute(callback)`** or **`executeWithoutResult(consumer)`**: the work runs inside the callback. Note which mapper calls are inside it (cross-check with the Step 4 call dependency map).
+- **`PlatformTransactionManager` used directly** (`getTransaction`, `commit`, `rollback` in a `try` / `catch`): the commit and rollback calls are ordinary method calls on a collaborator, so a unit test **can** verify them.
+- **`status.setRollbackOnly()`** inside a callback: a branch the test must cover.
+- **`TransactionSynchronizationManager`** (static) or `@TransactionalEventListener`: these need a real transaction. Record them as uncovered in a unit test.
+
+*4. Watch for self-invocation.* A call from one method of the class to another `@Transactional` method of the **same** class (`this.create(o)` or a bare `create(o)`) skips Spring's proxy, so the called method's transaction settings **don't apply** at run time. Search for same-class calls to the annotated methods (`grep -nE 'this\.(<m1>|<m2>)\(' <Service>.java`, and bare calls). Record any you find under Findings as a likely production bug. A unit test can't see the difference, since there's no proxy in either case.
+
+*5. Record the methods with transaction requirements.* One line per method in scope:
+
+```
+create      @Transactional (class default overridden? no)  REQUIRED, rollback on RuntimeException/Error
+audit       @Transactional(propagation = REQUIRES_NEW, rollbackFor = Exception.class)  rolls back on checked Exception too
+find        inherits class-level @Transactional(readOnly = true)
+batch       TransactionTemplate.execute: insert x N inside the callback; executeWithoutResult: touch
+manual      PlatformTransactionManager: getTransaction -> insert -> commit, rollback on RuntimeException
+selfCall    calls this.create(o): self-invocation, create's transaction is NOT applied (Finding)
+```
+
+*6. What this changes in the mock setup (Step 7).*
+
+| What you found | Unit-test setup | What the test can prove | What it can't |
+|---|---|---|---|
+| Only `@Transactional` (no template, no manager in the code) | **Nothing transactional to mock.** Mock the mappers as usual. A unit test has no Spring proxy, so the annotation does nothing | The method's logic, and that an exception **propagates** out of it (`assertThatThrownBy`) | Rollback, commit, propagation, `rollbackFor` rules, isolation, timeout, read-only. Record each as uncovered in Coverage notes, and offer a slice test |
+| `TransactionTemplate` in the code | `@Mock PlatformTransactionManager txManager`. In `@BeforeEach`: `when(txManager.getTransaction(any())).thenReturn(status)` with `status = new SimpleTransactionStatus()`, then build the service with `new TransactionTemplate(txManager)` (or let `@InjectMocks` take a real template passed in). The callback really runs | The callback's work runs. Success: `verify(txManager).commit(status)`. A `RuntimeException` in the callback: `verify(txManager).rollback(status)`, `never().commit(...)`, and the exception propagates. `setRollbackOnly()` branches | The real database commit, propagation between nested templates |
+| `PlatformTransactionManager` used directly | `@Mock PlatformTransactionManager`, `getTransaction(any())` returns a `SimpleTransactionStatus` | `verify` the `commit` on success and the `rollback` on failure, in the right `catch` | The real database commit |
+| Self-invocation of a `@Transactional` method | No change | The method's logic | That the transaction settings apply (they don't). Report as a Finding |
+
+**Never use a plain `@Mock TransactionTemplate`** unless you also make it run the callback. A mocked `execute(...)` returns `null` and **never calls the callback**, so none of the mapper calls inside it run, the test passes for the wrong reason, and the coverage for that code is zero. I ran this: with a plain `mock(TransactionTemplate.class)`, `execute` returned `null` and the mapper inside the callback was never called. If a project forces a mocked template, stub it to run the callback: `when(tx.execute(any())).thenAnswer(inv -> inv.<TransactionCallback<?>>getArgument(0).doInTransaction(new SimpleTransactionStatus()))`. I ran this form as well, and it works. For `executeWithoutResult`, which takes a `Consumer<TransactionStatus>`, stub it with `doAnswer(...)` the same way, or use the real template.
+
+**Never write the template as a `@Spy` field initializer** (`@Spy TransactionTemplate t = new TransactionTemplate(txManager);`). It is built before the `@Mock` manager exists, so it holds `null` and fails with `IllegalStateException: No PlatformTransactionManager set`. I ran this exact form, and it fails that way.
+
+*What I verified.* I compiled and ran these patterns against Spring `spring-tx` 5.3.7, Mockito 3.9 and JUnit 5.10. That covered the real template with a mocked manager (commit on success, rollback and propagation on a `RuntimeException`, `executeWithoutResult`), a plain mocked template (the callback doesn't run), a mocked template made to run the callback with `thenAnswer`, and the broken `@Spy` field initializer. The project may use newer versions. Spring's documented `TransactionTemplate` behavior and Mockito's field-initialization order are the same in current versions, but confirm with the Phase 5 run.
+
+**Step 7 — Create the mock setup in the test class.**
 - Declare each mapper as **`@Mock`**, not `@Spy`. Mappers are database boundaries, so they're fully mocked (see "Mocking strategy at a glance").
 - Stub every mapper method the target calls with **`Mockito.when(...)`** (or `doReturn` / `doThrow` / `doNothing` for a `void` method).
-- Define a return value for **each scenario**: success, failure, `null`, and empty. Use the return type from Step 3, and the "how the result is used" notes in the Step 4 call dependency map to pick which of these a given service method actually needs:
+- Define a return value for **each scenario**: success, failure, `null`, and empty. Use the return type from Step 3, and the "how the result is used" notes in the Step 4 call dependency map to pick which of these a given service method actually needs.
 
-  | Return type | Scenarios to stub |
-  |---|---|
-  | `int` / `long` (insert, update, delete) | `1` (success), `0` (nothing affected), and a thrown `DataAccessException` / `PersistenceException` (database failure). A very large count only if the code compares it |
-  | single object (`selectById`) | a real populated object (success), `null` (not found) |
-  | `List<T>` | a populated list, an empty list. A `null` list only if the code checks for it, since MyBatis itself never returns one |
-  | `Optional<T>` | `Optional.of(real)`, `Optional.empty()` |
-  | `boolean` / `Integer` / `Long` | `true` / `false`, or a boxed value and `null` for the wrapper types |
-  | `void` | `doNothing()`, and `doThrow(...)` for the failure path |
+*Mapper method return types: what each means, and what to stub.* The meaning of each return type comes from MyBatis's own source (`MapperMethod` and `DefaultSqlSession`), which I read to write this table. A mock never runs MyBatis, so the stub must return **what MyBatis would have returned**, or the test proves nothing.
+
+| Return type | Meaning | Values to stub | Notes |
+|---|---|---|---|
+| `int` / `Integer` (INSERT, UPDATE, DELETE) | Rows affected | `1` (success), `0` (no rows matched), a larger count if the code compares it (`> 1`, `!= expected`) | **Don't stub `-1`.** MyBatis returns the row count as is, and a plain statement never returns `-1`. (`-1` shows up only as a JDBC batch marker, in `BatchResult`.) The "error" scenario is a **thrown exception**, not `-1`. Stub a negative count only if the production code explicitly checks `< 0` |
+| `long` / `Long` (INSERT, UPDATE, DELETE) | Rows affected, widened to `long` | `1L`, `0L`, and a larger count if the code compares it. Use the `L` suffix | A `long` return on a SELECT such as `count(*)` is a count, not rows affected (see the last row) |
+| `boolean` / `Boolean` (INSERT, UPDATE, DELETE) | **`true` when rows affected > 0, otherwise `false`** (MyBatis's `rowCount > 0`) | `true` (at least one row), `false` (none) | Not "success vs error". `false` means **no row changed**, exactly like `0`. A database failure is still an exception. A `boolean` on a SELECT (an `exists` query) is the query's own result |
+| `void` | The row count is discarded | `doNothing()` (the default for a mock), `doThrow(...)` for the failure path | Nothing to stub on success. **Verify** the call was made, and with which arguments |
+| Single entity (`AnomalyTable`), SELECT | One row, or `null` | A real populated object (found), `null` (not found) | MyBatis returns `null` for no row. **More than one row throws `TooManyResultsException`** ("Expected one result (or null) to be returned by selectOne(), but found: N"). Stub `thenThrow(new TooManyResultsException("..."))` only if the service catches or documents it |
+| `List<Entity>`, SELECT | Many rows | A list with several items, a list with **one** item, an **empty** list | MyBatis returns an empty list for no rows, never `null`. Stub `null` only if the production code checks for it. Use `List.of(...)` for a fixed list, and `new ArrayList<>(...)` if the code mutates it |
+| `Optional<Entity>`, SELECT | One row or none | `Optional.of(entity)`, `Optional.empty()` | MyBatis wraps `null` in `Optional.empty()`. Never stub `null` for an `Optional` return type |
+| `Map<K,V>` (with `@MapKey`) or `Map<String,Object>` | Keyed rows, or one row as a map | A populated map, an empty map | Use `Map.of(...)` |
+| Primitive return type on a SELECT (`int`, `long`, `boolean`) | A scalar such as `count(*)` or `exists` | `0`, `1`, `N` | MyBatis throws `BindingException` if the query returns `null` for a **primitive** return type. A wrapper type (`Integer`, `Long`, `Boolean`) can be `null`. Stub `null` only for a wrapper |
+| Any other return type on INSERT, UPDATE or DELETE | Not supported | None | MyBatis throws `BindingException` ("has an unsupported return type"). If the mapper declares one, report it as a Finding |
+
+The table's `-1` rule, the `boolean` meaning and the `TooManyResultsException` behavior come from reading MyBatis's `MapperMethod.rowCountResult` and `DefaultSqlSession.selectOne` on GitHub (the project's public source). MyBatis's Java API documentation confirms that insert, update and delete "indicate the number of rows affected" and that `selectOne` "must return exactly one object or `null` (none)", but it doesn't name the exception or the `boolean` rule. If a project pins an old MyBatis version, treat these as the current behavior and confirm in the Phase 5 run.
+
+*Examples of the stubs* (use real entities, never mocks, per "Mock collaborators, build real data"):
+
+```java
+// int: rows affected
+when(mapper.insert(any())).thenReturn(1);          // success
+when(mapper.updateStatus(eq(1L), eq("DONE"))).thenReturn(0);   // no row matched
+when(mapper.deleteById(anyLong())).thenReturn(1);  // one row deleted
+
+// failure is an exception, not -1
+when(mapper.insert(any())).thenThrow(new DataIntegrityViolationException("duplicate key"));
+
+// boolean: true when rows affected > 0
+when(mapper.deactivate(7L)).thenReturn(true);      // at least one row changed
+when(mapper.deactivate(8L)).thenReturn(false);     // nothing changed
+
+// single entity
+when(mapper.selectById(1L)).thenReturn(anomaly());   // found (a helper that builds a real AnomalyTable)
+when(mapper.selectById(999L)).thenReturn(null);      // not found
+
+// list: several, one, none
+when(mapper.selectAll()).thenReturn(List.of(anomaly(1L), anomaly(2L)));
+when(mapper.selectAll()).thenReturn(List.of(anomaly(1L)));
+when(mapper.selectAll()).thenReturn(List.of());       // empty, never null
+
+// optional
+when(mapper.findById(1L)).thenReturn(Optional.of(anomaly(1L)));
+when(mapper.findById(2L)).thenReturn(Optional.empty());
+
+// void: nothing to stub on success; stub the failure, and verify the call
+doThrow(new DataAccessResourceFailureException("db down")).when(mapper).purge();
+verify(mapper).purge();
+```
+
+Each stub in the list above belongs to a **separate test**. Stubbing the same call twice in one test, with different values, only helps when you chain results on purpose (`thenReturn(a).thenReturn(b)`). Strict stubs fail if a stub in a test is never used.
+
+*Choosing among the values.* The Step 4 call dependency map says how the service uses the result, and that decides which of the stubs above the test needs. A result compared with `null` needs the entity and `null`. A count compared with `0` needs `0` and `1`. A list that is iterated needs empty, one and several.
 
 - Use **real instances** for the objects the mapper returns and takes (`AnomalyTable`, DOs, DTOs). Never mock them (see "Mock collaborators, build real data").
 - Match arguments with the narrowest matcher that works. For an `@Param` argument, match on the value. Capture the entity that is inserted or updated with an `ArgumentCaptor` and assert on its fields.
 - Stub only the methods and scenarios the test actually exercises, because strict stubs fail on unused ones. The scenario list above is the menu, not a requirement to stub everything in every test.
 - Each mapper scenario becomes at least one test, named for the case ("update returns 0 rows").
 
-**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]` (plus the XML path if any), its injection point, the methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type, the call dependency map from Step 4, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
+**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]` (plus the XML path if any), its injection point, the methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type, the call dependency map from Step 4, the scenario plan from Step 5 (each `[ServiceMethod] calls [MapperMethod] - Needs N tests for 100% coverage` line and the method totals), the transaction boundaries from Step 6 (one line per method, plus what can't be covered in a unit test), and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
 
 Spring Boot version matters:
 - **3.4+**: `@MockitoBean` / `@MockitoSpyBean` (`org.springframework.test.context.bean.override.mockito`).
@@ -664,6 +860,7 @@ Don't generate, write or run any test until the user has confirmed the build too
    - **Several detected:** ask which one the target uses.
    - **Multi-module build:** ask which module the target is in.
    - **JUnit 4 conflicts:** if the target's existing test class is JUnit 4, or JUnit 5 isn't on the test classpath, say so and ask how to proceed (see "JUnit 5 only").
+   - **The service's test file:** report what Phase 1 step 0 found: the existing test file you'll append to (with its path, and the methods that already have tests), or "none, I'll create `<Service>Test.java`", or, if several exist, which one you'll use and that you won't create another. Don't ask this as a question unless the choice is unclear. It's a statement of what you will do.
    - Any target-ambiguity question from the Modes section.
 2. **Stop and wait for the reply.** Use `AskUserQuestion` if you have it. Otherwise end your response with the questions. No file is written in this turn.
 3. **The user already stated these in their request:** still compare them with what you detected. If they match, say "Confirmed from your request: ..." and continue. If they differ, ask which one is right, because tests must compile and run against what the build actually uses.
@@ -745,11 +942,12 @@ Use the project's existing test DB setup. If production runs a specific DB (Post
 For each method in scope, build a **branch map** before writing code. JaCoCo counts a branch for each outcome of each condition, so plan a case for every outcome:
 
 - `if` / `else if` / `else`: each condition both true and false, including an `if` with no `else` (the "skipped" path).
-- `&&` and `||`: **each operand separately**. `a && b` needs `a=false`, `a=true,b=false`, and `a=true,b=true`.
+- `&&` and `||`: **each operand separately**. `a && b` needs `a=false`, `a=true,b=false`, and `a=true,b=true`. **Three cases are enough, and a fourth adds no coverage.** Java short-circuits: when `a` is `false`, `b` is never evaluated, so the rows FT and FF are the same test as far as JaCoCo can tell. I measured this with JaCoCo 0.8.13: `if (a && b)` has 4 branches, three tests (TT, TF, FF) covered 4 of 4, and four tests (TT, TF, FT, FF) also covered 4 of 4. Two tests (TT, FF) covered only 3 of 4. For `a || b` use `a=true`, `a=false,b=true`, and `a=false,b=false`. A full truth table is only needed when the **values** produce different behavior in the code (for example `a ^ b`, or a result that is used afterwards), and then it is one test per distinct behavior. If an operand is a mapper call (`a && repo.exists(id)`), the call is only made when `a` is `true`. **Don't stub it in the `a=false` test**: strict stubs fail an unused stub with `UnnecessaryStubbingException` (I ran this), so write `verify(repo, never()).exists(any())` there instead.
 - Ternaries `?:`: both outcomes.
 - `switch` (statements and expressions, including on enums and strings): every `case`, plus `default` or the "no match" path.
-- Loops (`for`, `while`, enhanced `for`, streams with filters): zero iterations and at least one; for `break` and `continue`, both taken and not taken.
-- `try` / `catch` / `finally`: the normal path and each `catch` block. Make mocks throw the right exception type with `when(...).thenThrow(...)` or `doThrow(...)`.
+- Loops (`for`, `while`, enhanced `for`, streams with filters): test **zero, one and several iterations**. I measured with JaCoCo that an enhanced `for` over a list is fully covered (lines and branches) by one test with several items alone, and by one test with a single item alone. The zero-iteration case is the one that covers the "loop body skipped" branch: with only zero iterations, JaCoCo reported 3 of 5 lines and 1 of 2 branches. So the minimum for JaCoCo is **zero plus one**. Still write the "several" case: it is what proves that results from the first iteration don't leak into the second (an accumulator, a counter, a "seen" set). For `break` and `continue`, both taken and not taken.
+- `try` / `catch` / `finally`: the normal path, **each** `catch` block (one test per exception type), and the `finally` block on **both** the normal path and the exception path. Make mocks throw the right exception type with `when(...).thenThrow(...)` or `doThrow(...)`. For a `catch` that rethrows or wraps, assert the new exception and its cause with `assertThatThrownBy`. For a `catch` that swallows or logs, assert what the method returned or did afterwards. If a `catch` is empty or only logs, still reach it, and say in the report what the code does. A `finally` that releases a resource needs a `verify` that the release happened (for example `verify(connection).close()`).
+- **Exception-throwing code, not only `catch`:** every `throw` statement in the method is a path. Each needs a test that reaches it, and the assertion names the exception type and message. This includes `throw` inside a lambda (`orElseThrow(() -> ...)`) and inside a `switch` default.
 - Lambdas and method references: JaCoCo counts their bodies separately. For example, `orElseThrow(() -> new NotFoundException(...))` is only covered when the `Optional` is empty. `filter`, `map` and `ifPresent` lambdas need inputs that reach them.
 - Null checks and guard clauses: null and non-null; empty and non-empty.
 - Early returns and exceptions: the path that exits, and the path that continues.
@@ -795,6 +993,12 @@ For **Extend**, measure current coverage first (Phase 6 commands), then design c
 - Mirror the production path: `src/main/java/com/acme/order/OrderService.java` → `src/test/java/com/acme/order/OrderServiceTest.java`.
 - **Class scope structure:** `@ExtendWith(MockitoExtension.class)` on the class; `@Mock` fields for every collaborator and an `@InjectMocks` field for the service under test at the top; shared setup in `@BeforeEach` (no `new` of the service); then one `@Nested` class per method with a `@DisplayName`, in the order the methods appear in the service.
 - **Method scope structure:** the same class header and setup, trimmed to the collaborators that method uses, then a single `@Nested` group (or flat tests) for that method. No tests for other methods.
+- **Mark each method's tests with a section comment** inside the one test file, so a reader can find them without separate files. Put the comment directly above the method's `@Nested` class, or above its first test if the file uses flat tests:
+  ```java
+  // ========== cancel(Long orderId) Tests ==========
+  ```
+  Use the service method's name and parameter types, in the form `// ========== <method>(<param types>) Tests ==========`. When you append to an existing file, add a new section comment for each method you add tests for. If the file already has a section for that method, put the new tests at the end of that section, and don't add a second comment. To find an existing section, match on the method name **followed by `(`**: `grep -nE '^[[:space:]]*// =+ <method>\(' <file>`. (Matching on the name with the `(` keeps `cancel(` from matching a `cancelAll(` section. I tested this.) If the existing file uses a different comment style for its sections, keep its style and don't mix two styles in one file.
+- **One test file per service.** Every test for the service goes in `<Service>Test.java` (or the one existing test file for the service). Never create a second file to group tests by method, scenario or feature. `@Nested` classes stay inside that one file.
 - Within each group, follow the Required scenario coverage order: happy path, then each validation and error branch, boundaries, null and empty inputs, sad paths, side effects.
 - Arrange / Act / Assert, one behavior per test, names that state the scenario and expected result.
 - Include all imports. The code must compile against what you read.
@@ -812,15 +1016,20 @@ As soon as the tests for a method are generated, write them to disk. Do not wait
 - `replace_string_in_file` and `insert_edit_into_file` → `Edit`
 
 **Procedure**
-1. `Glob` the target test path to see whether the file exists.
+1. **Find any existing test file for the service.** `Glob` the target test path (`**/<Service>Test.java`) and also `**/*<Service>*Test.java` and `**/*<Service>*IT.java`, under `src/test`. If any exists, it is **the** test file. Use `Edit` to append to it, and never create another. If more than one exists already, don't add a third: use the one named `<Service>Test.java` (or the one holding most of the service's tests), and list the others under Findings. Only if none exists, create `<Service>Test.java`.
 2. **New file:** `Write` the file. For class scope, write the class header, mocks, `@BeforeEach` setup and the first method's `@Nested` group right away.
 3. **Next methods (class scope) and gap-closing tests:** after generating them, persist them at once.
    - If you created the file in this run, `Write` the updated full content.
-   - If the file existed before this run, never rewrite it. `Read` it, then use `Edit` to insert the new `@Nested` group or test methods at the right place (for example, by replacing the last unique line before the class's closing brace with that line plus the new code), and add any new imports with a separate `Edit`.
+   - If the file existed before this run, never rewrite it, and **never delete or modify its existing passing tests**. `Read` it, then use `Edit` to **append** the new section comment and `@Nested` group or test methods after the existing tests (for example, by replacing the last unique line before the class's closing brace with that line plus the new code), and add any new imports with a separate `Edit`. Don't reorder, reformat or rename what is already there.
 4. **Fix:** use `Edit` on the failing test methods. Make the smallest change that corrects them, and don't reformat untouched tests.
 5. **Extend:** use `Edit` to insert the new test methods and imports into the existing class, matching its style.
 6. Check each tool result. If it reports an error, correct the cause (such as a non-unique or non-matching `old_string`, or a wrong path) and retry. After a persistent failure, stop, tell the user plainly that the tests are **not on disk**, and include the full test code in your response so nothing is lost. Never present unpersisted tests as done.
-7. Confirm the file is on disk with `Glob` before moving on.
+7. **Verify the write by reading the file back.** `Glob` alone only shows the file exists, not that your tests are in it. So, after every `Write` or `Edit`:
+   - `Read` the file again (the part you changed, or the whole file if it is small).
+   - Confirm **every** test method you generated is present, by name. Run `grep -nE 'void[[:space:]]+(<name1>|<name2>|...)[[:space:]]*\(' <file>` with the exact method names, and check the count of hits equals the number of methods you generated.
+   - Record the **file path** and the **line numbers** where each test method now sits (from the grep output).
+   - If any method is missing, the write failed. Write it again, and re-read. Don't move to Phase 5 until all of them are in the file.
+   - Keep the `Read` and grep output. The report quotes it as proof (Phase 7).
 8. **Scan for JUnit 4 and fix it now.** Run `Grep` on each test file you wrote or edited with this pattern: `org\.junit\.[A-Z]|org\.junit\.(runner|runners|rules|experimental)\.|junit\.framework|@RunWith|@Rule\b|@ClassRule|@Ignore`. A match on `org.junit.jupiter` is fine, and the pattern excludes it. Any other match is a violation: correct it with `Edit` using the mapping in "JUnit 5 only", then scan again. Don't move on until the scan is clean.
 9. **Check the Mockito conventions.** For each **unit test** file you wrote or edited, `Grep` it and fix with `Edit` before moving on:
    - No Spring context in a unit test. Scan for this regex and fix every hit: `grep -nE 'SpringExtension|SpringRunner|SpringJUnit4ClassRunner|@SpringBootTest|@WebMvcTest|@DataJpaTest|@JdbcTest|@MybatisTest|@JsonTest|@RestClientTest|@DataJdbcTest|@JooqTest|@DataR2dbcTest|@DataMongoTest|@DataRedisTest|@ContextConfiguration|@TestPropertySource|@ActiveProfiles|@DynamicPropertySource|@AutoConfigureMockMvc|@AutoConfigureTestDatabase|@MockBean|@SpyBean|@MockitoBean|@MockitoSpyBean|@Autowired|ApplicationContext|SpringApplication|MockMvc|TestRestTemplate|WebTestClient|TestEntityManager|org\.springframework\.test\.(context|web|annotation)' <file>`. A hit in a unit test means the test is wrong. Remove the Spring code, and turn the bean into a `@Mock` or a plain value. The pattern deliberately skips `org.springframework.test.util`, so an allowed `ReflectionTestUtils` import (setting a `@Value` field) isn't flagged.
@@ -925,6 +1134,8 @@ Reports are read-only inputs. Read them with `Read`, `Grep` or read-only shell c
 
 Compute coverage as `covered / (covered + missed)` for LINE and for BRANCH. A count of 0 total branches counts as 100% branch coverage.
 
+**Read what's uncovered, every time, even when the number looks good.** A total can hide a gap: one untested `catch` or one skipped `else` is a few percent of a big class. For each run, list every line with `mi > 0` and every line with `mb > 0` (XML) or every `nc` / `pc` line (HTML), and write down for each one **what the code does there and why no test reached it**. Then either write the test, or report it with its reason. Don't stop at "97%, good enough", and don't report a percentage you haven't traced to specific lines. List the exact JaCoCo command and any filters it used in the report.
+
 ### Close the gaps
 
 For each missed line and each line with missed branches:
@@ -937,9 +1148,16 @@ Repeat until both LINE and BRANCH reach 100% for the scope, or until five covera
 
 ### When 100% isn't reachable
 
-Some code can't be covered without changing production code. Don't hide it, exclude it, or fake it. Report each item with its line number and the reason:
+Some code can't be covered without changing production code. Don't hide it, exclude it, or fake it. Report each item with its line number and the reason.
 
-- **Dead or unreachable code**: for example, a `default` branch on an exhaustive enum switch, or a null check on a value that can never be null. Recommend removing or restructuring it, in words only.
+**Never call a branch unreachable until you have tried to reach it.** Before you list anything below as unreachable:
+1. Read the condition and work out the inputs and mock return values that would make it take that branch.
+2. Write the test for those inputs, persist it (Phase 4B), run it, and re-measure.
+3. Only if that test can't take the branch (the compiler or the code's own logic rules the inputs out), report it as unreachable, with the line number, the condition, and what you tried.
+
+A branch that "looks" unreachable often isn't: a mapper can return `null`, a list can be empty, an enum can gain a value, a `catch` can be triggered by a mock that throws. Treat "I assume it can't happen" as a reason to write the test, not to skip it.
+
+- **Dead or unreachable code**: for example, a `default` branch on an exhaustive enum switch, or a null check on a value that can never be null. **Verify first** (steps above). Then recommend removing or restructuring it, in words only.
 - **Hard-wired dependencies**: `new` or static calls you can't intercept even with `mockStatic` / `mockConstruction`.
 - **Lombok code without `lombok.addLombokGeneratedAnnotation = true`**: either cover the generated methods the target class actually uses, or recommend adding that setting so JaCoCo filters generated code. Don't add the setting yourself.
 - **Framework-driven paths**: behavior that only runs through Spring proxies (`@Transactional` rollback, `@Retryable` recovery, `@Async`). Cover it with an integration test if the user agrees.
@@ -950,8 +1168,12 @@ JaCoCo already filters a lot of compiler-generated code (enum `values` and `valu
 
 Use this format:
 
-1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, interface file path, XML path if any, injection point, methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type), and for each service method in scope, the call dependency map (call sequence, parameter sources, how each result is used), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
-2. **Files on disk**: each path with *created* or *edited*, and a one-line description. If anything failed to persist, say so here first and include the code.
+1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, interface file path, XML path if any, injection point, methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type), and for each service method in scope, the call dependency map (call sequence, parameter sources, how each result is used) and the scenario plan (`[ServiceMethod] calls [MapperMethod] - Needs N tests for 100% coverage`, with the method's de-duplicated total, then the real test count and the JaCoCo result), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
+2. **Files on disk**: each path with *created* or *edited*, and a one-line description. If anything failed to persist, say so here first and include the code. Then, for each file, give **proof the tests are in it**:
+   - the **exact name** of every test method you added, with its **line number** in the file, taken from the Phase 4B step 7 grep;
+   - a short quote from the `Read` output (the section comment and the first lines of the new tests) that shows them in the file;
+   - a confirmation that the number of test methods found equals the number generated.
+   A report that lists tests without line numbers from a re-read of the file is incomplete.
 3. **Coverage**: a table with the real measured numbers for the scope.
 
    | Metric | Before | After |
@@ -972,7 +1194,9 @@ Use this format:
 - [ ] Test code uses only language features available at the confirmed Java version.
 - [ ] Mocks and slices match the confirmed persistence framework, with no JPA assumptions.
 - [ ] Every generated test, including gap-closing tests, is written to disk before any test run, coverage run or report (Phase 4B).
-- [ ] Each persisted file was confirmed on disk, or the response says plainly that it was not.
+- [ ] Each persisted file was read back after writing, every generated test method was found in it by name, and the report gives each method's exact name and line number, quoting the re-read as proof. Or the response says plainly that a write failed.
+- [ ] One test file per service: an existing test file for the service was found and appended to, no second test file was created, no existing passing test was deleted or modified, and each method's tests sit under a `// ========== <method>(<param types>) Tests ==========` section comment.
+- [ ] Nothing on the "What not to do" list happened: no weakened test, no skipped path, no `@Ignore` / `@Disabled`, no JaCoCo exclusion or suppression, no happy-path-only method, no branch called unreachable without a test that tried to reach it, and no coverage number accepted without reading the uncovered lines.
 - [ ] Only files under `src/test/java` or `src/test/resources` were created or edited.
 - [ ] No production code, build file or JaCoCo configuration was changed, and no business logic was implemented, including fakes and re-implemented formulas in tests.
 - [ ] Files were written with `Write` / `Edit`, never with Bash. Bash ran only tests, coverage and read-only commands.
@@ -987,7 +1211,8 @@ Use this format:
 - [ ] Private methods were covered through their callers, never through reflection.
 - [ ] Tests use only JUnit 5 (`org.junit.jupiter.*`) with Mockito and AssertJ. The Phase 4B JUnit 4 scan came back clean for every file I wrote or edited: no `org.junit.Test`, `@RunWith`, `@Rule`, `@Before`, `@Ignore`, `org.junit.Assert` or `junit.framework`. No new dependencies.
 - [ ] Unit tests mock every dependency with `@Mock`, build the class under test with `@InjectMocks`, stub with `Mockito.when` (or `doThrow` / `doNothing` for `void`) and check interactions with `Mockito.verify`.
-- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, each interface found in `src/main` (not `src/test`, `target/` or `build/`) and confirmed as a MyBatis mapper interface, every method extracted with its parameters, return type and SQL type (annotation or XML), every mapper call in each service method in scope found (line search and collapsed search compared) and recorded in a call dependency map with its sequence, parameter sources and result usage, signatures checked before any stub was written, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
+- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, each interface found in `src/main` (not `src/test`, `target/` or `build/`) and confirmed as a MyBatis mapper interface, every method extracted with its parameters, return type and SQL type (annotation or XML), every mapper call in each service method in scope found (line search and collapsed search compared) and recorded in a call dependency map with its sequence, parameter sources and result usage, a scenario plan written for each mapper call (happy, failure, exception with a concrete `DataAccessException` subclass, edge cases) with an N-tests count and a de-duplicated total per service method, signatures checked before any stub was written, mocks set up). The plan's count was never reported as coverage: JaCoCo is the proof.
+- [ ] Transaction boundaries were documented (Step 6): every `@Transactional` with its attributes and whether it's Spring's or JTA's, every `TransactionTemplate` / `PlatformTransactionManager` use, and any self-invocation. A `TransactionTemplate` in the code is tested with a real template around a `@Mock` manager built in `@BeforeEach` (never a plain `@Mock` template that skips the callback, and never a `@Spy` field initializer). Rollback, propagation and other proxy-only behavior are listed as uncovered, not claimed. Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
 - [ ] ORM mocking follows "Advanced mocking strategies with ORMs": the narrowest persistence boundary is mocked, entities are real, generated IDs and timestamps are modeled with `thenAnswer` / `doAnswer` where the code reads them, failures are stubbed with real exceptions the code actually handles, and the persisted values are captured and asserted. No `Thread.sleep` in retry tests.
 - [ ] All collaborators of the class under test are mocked with `@Mock`. Every dependency has a matching `@Mock` (every constructor parameter, or every field and setter if it is field-injected), so `@InjectMocks` never passes `null` or leaves a field unset.
 - [ ] Only collaborators of the class under test are mocked. DTOs, DOs, entities, value objects, exceptions, enums and collections are real instances, built with the project's builders, factories or constructors, and no getter of a data object is stubbed.
