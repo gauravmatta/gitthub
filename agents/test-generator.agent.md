@@ -512,7 +512,7 @@ Take the package path from the mapper's own `package` line, or from the service'
 For **each mapper identified in Step 1**, find its source file, confirm it is a MyBatis mapper interface, and record the file path.
 
 1. **Search the file system for the interface.** Use `Glob` with `**/<MapperName>.java` (the tool equivalent). The shell equivalent is `find . -name "<MapperName>.java" -path "*/src/main/*"`. Search **production sources only** (`src/main/java`).
-   - **Don't filter on `-path "*/mapper/*"`.** A MyBatis mapper often lives in a `dao`, `repository` or other package, and that filter hides it. (I tested this: `AuditDao` under `/dao/` is invisible to a `*/mapper/*` filter.) If you want to narrow the results, use `*/src/main/*`, which also keeps out copies under `src/test` and `target/` or `build/`.
+   - **Don't filter on `-path "*/mapper/*"`.** A MyBatis mapper often lives in a `dao`, `repository` or other package, and that filter hides it. (I tested this: `AuditDao` under `/dao/` is invisible to a `*/mapper/*` filter.) If you do use `-path`, keep the `*` wildcards: `find -path` matches the **whole path**, so `-path "/mapper/"` with no asterisks matches nothing at all (tested: zero hits). If you want to narrow the results, use `*/src/main/*`, which also keeps out copies under `src/test` and `target/` or `build/`.
    - **If you get more than one hit** (the same simple name in two packages or modules), the service's `import` line decides. Take the fully-qualified name from the import (`grep -nE '^import .*\.<MapperName>;' <Service>.java`), convert dots to slashes, and open `src/main/java/<that path>.java`. If the mapper is in the same package as the service (no import), use the service's `package` line. In a multi-module build, search the module the service imports from. If it's still ambiguous, ask the user in Phase 1B.
    - **No hit at all:** it's not a project mapper (an external library type, or generated at build time). Don't guess its methods. Report it and ask the user.
 2. **Verify it is a MyBatis mapper interface.** Open the file and check all of these:
@@ -526,9 +526,50 @@ For **each mapper identified in Step 1**, find its source file, confirm it is a 
 
 Never read a mapper from `src/test`, `target/` or `build/`. Those can be stale copies or compiled output.
 
-**Step 3 — Check each method signature in the mapper.**
+**Step 3 — Extract the mapper methods and check each signature.**
+
+Read each mapper interface file you located in Step 2, and list its methods.
+
+*Which methods to list.* List every abstract method in the interface. The annotation, if any, tells you the kind of operation:
+
+| Marker on the method | Kind of operation | Usual return type |
+|---|---|---|
+| `@Select`, `@SelectProvider` | SELECT (read) | a single object, a `List<T>`, `Optional<T>`, `Map`, or a scalar (`long`, `int`) |
+| `@Insert`, `@InsertProvider` | INSERT | `int`, the number of rows affected |
+| `@Update`, `@UpdateProvider` | UPDATE | `int`, the number of rows affected |
+| `@Delete`, `@DeleteProvider` | DELETE | `int`, the number of rows affected |
+| `@Results`, `@Result`, `@ResultMap`, `@Options`, `@Param` | Not an SQL statement. They change result mapping, key generation or parameter names, and sit **next to** an `@Select` / `@Insert` / ... on the same method | (the same method's return type) |
+| **No annotation** | The statement is in the XML mapper (found in Step 2). The element name (`<select>`, `<insert>`, `<update>`, `<delete>`) with an `id` equal to the method name gives the type | read from the method |
+
+- A method with no annotation is **not** a method without SQL. Look it up in the XML file by `id`: `grep -oE '<(select|insert|update|delete)[[:space:]]+id="<methodName>"' <Mapper>.xml`. Read the element name for the type. The element and the SQL text can disagree (an `<update id="purge">` that runs `DELETE ...`), so note the element name as the type and mention the difference if it matters. `<resultMap>` and `<sql>` elements aren't methods.
+- A method with no annotation and no XML statement (and not inherited, see below) is a real problem. Report it. Don't mock it as if it worked.
+- **Skip `default` and `static` methods** (`grep -nE '^[[:space:]]*(default|static)[[:space:]]'`). They run Java code and make no database call, so they have no SQL type. A mock doesn't run a `default` method either, unless you stub it with `thenCallRealMethod()`. If the target calls one, treat it like any other method: stub it.
+- **Annotations that span lines** (`@Select({ "...", "..." })`, `@Results(...)`) are fine. Read the whole annotation to get the query string.
+
+*How to extract them reliably.* A single-line grep misses a signature whose parameters wrap onto several lines (I tested this: it missed a two-line `search(...)`). Collapse the file first, split on `;`, and read each statement:
+
+```
+tr '\n' ' ' < <Mapper>.java | sed -E 's/[[:space:]]+/ /g' | tr ';' '\n' | grep -E '\('
+```
+
+Each output line is one annotation-plus-signature statement, with the annotations in front. `default` methods show up as truncated lines ending at their `{`, so ignore those. The first line also carries the `interface` header and the class-level `@Mapper`. Skip that part, and read the method from the last annotation onward. I tested this on wrapped signatures, multi-line `@Select({...})`, stacked annotations, and a `default` method. Quote the method's parameters and return type as written.
+
+*What to record for each method.* One record per method:
+
+| Field | Example |
+|---|---|
+| Method name | `selectById`, `insert`, `countByStatus` |
+| Parameters | `@Param("id") Long id`, `AnomalyTable record` (type, name, and any `@Param` name) |
+| Return type | `AnomalyTable`, `List<AnomalyTable>`, `int`, `Optional<AnomalyTable>` |
+| SQL type | `SELECT` / `INSERT` / `UPDATE` / `DELETE`, from the annotation or the XML element |
+| Query string | The SQL from `@Select` / `@Insert` / `@Update` / `@Delete` (for a provider annotation, the provider class and method, since the SQL is built at run time). For an XML method, the XML statement id and file |
+
+Write the short form for each method as **`[MethodName] → [ReturnType] [ParameterList]`**. For example: `selectById → AnomalyTable (@Param("id") Long id)`, `insert → int (AnomalyTable record)`, `selectByStatus → List<AnomalyTable> (@Param("status") String status, @Param("limit") int limit)`.
+
+The query string is for your understanding of the return semantics. **A mock never runs it.** Don't copy SQL into the test, and don't assert on it.
+
+*Checks.*
 - Confirm every method the target calls exists in the interface (this is the "verify before you mock" rule). If one doesn't, stop and report it. Don't invent it. A method may come from a parent interface (`BaseMapper<T>` in MyBatis-Plus, or a custom base mapper), so check the interfaces it `extends` before you decide it's missing.
-- Record, for each method: **name, parameters (with types and `@Param` names), and return type**. Example: `int insert(AnomalyTable record);`.
 - Read what the return type means: `int` / `long` is the number of rows changed (`0` means nothing matched, which is a real sad path), `List<T>` returns empty rather than `null`, a single object returns `null` when nothing matches, and `Optional<T>` is empty. These decide the scenarios in Step 4.
 
 **Step 4 — Create the mock setup in the test class.**
@@ -550,7 +591,7 @@ Never read a mapper from `src/test`, `target/` or `build/`. Those can be stale c
 - Stub only the methods and scenarios the test actually exercises, because strict stubs fail on unused ones. The scenario list above is the menu, not a requirement to stub everything in every test.
 - Each mapper scenario becomes at least one test, named for the case ("update returns 0 rows").
 
-**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]` (plus the XML path if any), its injection point, the methods the target calls with their signatures, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
+**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]` (plus the XML path if any), its injection point, the methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
 
 Spring Boot version matters:
 - **3.4+**: `@MockitoBean` / `@MockitoSpyBean` (`org.springframework.test.context.bean.override.mockito`).
@@ -856,7 +897,7 @@ JaCoCo already filters a lot of compiler-generated code (enum `values` and `valu
 
 Use this format:
 
-1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, interface file path, XML path if any, injection point, methods the target calls with their signatures), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
+1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, interface file path, XML path if any, injection point, methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
 2. **Files on disk**: each path with *created* or *edited*, and a one-line description. If anything failed to persist, say so here first and include the code.
 3. **Coverage**: a table with the real measured numbers for the scope.
 
@@ -893,7 +934,7 @@ Use this format:
 - [ ] Private methods were covered through their callers, never through reflection.
 - [ ] Tests use only JUnit 5 (`org.junit.jupiter.*`) with Mockito and AssertJ. The Phase 4B JUnit 4 scan came back clean for every file I wrote or edited: no `org.junit.Test`, `@RunWith`, `@Rule`, `@Before`, `@Ignore`, `org.junit.Assert` or `junit.framework`. No new dependencies.
 - [ ] Unit tests mock every dependency with `@Mock`, build the class under test with `@InjectMocks`, stub with `Mockito.when` (or `doThrow` / `doNothing` for `void`) and check interactions with `Mockito.verify`.
-- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, each interface found in `src/main` (not `src/test`, `target/` or `build/`) and confirmed as a MyBatis mapper interface, signatures checked before any stub was written, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
+- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, each interface found in `src/main` (not `src/test`, `target/` or `build/`) and confirmed as a MyBatis mapper interface, every method extracted with its parameters, return type and SQL type (annotation or XML), signatures checked before any stub was written, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
 - [ ] ORM mocking follows "Advanced mocking strategies with ORMs": the narrowest persistence boundary is mocked, entities are real, generated IDs and timestamps are modeled with `thenAnswer` / `doAnswer` where the code reads them, failures are stubbed with real exceptions the code actually handles, and the persisted values are captured and asserted. No `Thread.sleep` in retry tests.
 - [ ] All collaborators of the class under test are mocked with `@Mock`. Every dependency has a matching `@Mock` (every constructor parameter, or every field and setter if it is field-injected), so `@InjectMocks` never passes `null` or leaves a field unset.
 - [ ] Only collaborators of the class under test are mocked. DTOs, DOs, entities, value objects, exceptions, enums and collections are real instances, built with the project's builders, factories or constructors, and no getter of a data object is stubbed.
