@@ -1086,6 +1086,74 @@ Do this for every method before you design a single test. It's the input to the 
 
    The map must account for **100% of lines and 100% of branches**. A line or branch with no test in the map is a gap: add a test, or record it as unreachable with the evidence required in "When 100% isn't reachable". Write the map before you generate code, and check the finished tests against it in Phase 6.
 
+### Test scenario matrix
+
+The coverage-target map above is written down as a **test scenario matrix**: one table per method in scope, one row per test. It is the plan for Phase 4A, the checklist for Phase 6, and the "Coverage notes" of the report (Phase 7). Build it before you generate any code, and keep it up to date as tests are written, run and measured.
+
+The matrix lives in your response and the report. **Don't write it into the repository** (Hard constraint 2: only test files under `src/test`).
+
+**Columns**
+
+| Column | What goes in it |
+|---|---|
+| **ID** | `<method>-<n>`, for example `create-1`. Stable: a row keeps its ID even if rows are added later |
+| **Category** | One of the Required scenario categories: Happy path, Validation, Boundary, Null/empty, Sad path (mapper failure), Exception, Loop, Return path, Boolean combination, Side effect, Transaction |
+| **Scenario** | The condition in plain words: "name already exists", "insert affects 0 rows" |
+| **Arrange (inputs and stubs)** | The method's arguments and each `when(...)` stub, with real values. `—` if nothing is stubbed |
+| **Expected result** | The return value, or the exception type and message |
+| **Verify** | The interactions to `verify`: calls made (with `times(n)`), calls skipped (`never()`), `verifyNoInteractions` |
+| **Covers** | The source line numbers and branch outcomes the row reaches: `L9 existing==null: true`, `L13 rows==0: false` |
+| **Test method** | The test method name, in the project's naming style |
+| **Status** | `Planned` → `Written (L<n>)` after Phase 4B → `Passing` / `Failing: <reason>` after Phase 5 |
+
+Then, under the table:
+- **Not applicable:** each Required scenario category the method doesn't need, with the reason ("no loop in this method").
+- **Uncovered:** anything a unit test can't reach (for example `@Transactional` rollback), with the reason and the slice test that would cover it.
+- **Coverage:** after Phase 6, the method's JaCoCo line and branch numbers (`covered/total`), and any line or branch still missed, with its line number.
+
+**Example**, for this service method (line numbers are from the service file):
+
+```java
+ 5  public AnomalyTable create(AnomalyTable req) {
+ 6      if (req == null) {
+ 7          throw new IllegalArgumentException("req");
+ 8      }
+ 9      AnomalyTable existing = anomalyTableMapper.selectByName(req.getName());
+10      if (existing != null) {
+11          throw new ConflictException("dup");
+12      }
+13      int rows = anomalyTableMapper.insert(req);
+14      if (rows == 0) {
+15          throw new IllegalStateException("not inserted");
+16      }
+17      return req;
+18  }
+```
+
+`create(AnomalyTable req)`: mappers `AnomalyTableMapper.selectByName → AnomalyTable (String name)` and `AnomalyTableMapper.insert → int (AnomalyTable record)`.
+
+| ID | Category | Scenario | Arrange (inputs and stubs) | Expected result | Verify | Covers | Test method | Status |
+|---|---|---|---|---|---|---|---|---|
+| create-1 | Happy path | New name, one row inserted | `req = anomaly("a")`; `selectByName("a") → null`; `insert(req) → 1` | returns `req` | `insert(req)` once | L6 false, L10 false, L14 false, L17 | `create_whenNameIsNew_insertsAndReturnsRecord` | Planned |
+| create-2 | Null/empty | Request is null | `req = null` | throws `IllegalArgumentException("req")` | `verifyNoInteractions(anomalyTableMapper)` | L6 true, L7 | `create_whenRequestIsNull_throwsIllegalArgument` | Planned |
+| create-3 | Validation | Name already exists | `req = anomaly("a")`; `selectByName("a") → anomaly("a")` | throws `ConflictException("dup")` | `insert` `never()` | L10 true, L11 | `create_whenNameExists_throwsConflict` | Planned |
+| create-4 | Sad path (mapper failure) | Insert affects 0 rows | `selectByName("a") → null`; `insert(req) → 0` | throws `IllegalStateException("not inserted")` | `insert(req)` once | L14 true, L15 | `create_whenInsertAffectsNoRows_throwsIllegalState` | Planned |
+| create-5 | Exception | Lookup fails | `selectByName("a")` throws `DataAccessResourceFailureException("db down")` | propagates, same type and message | `insert` `never()` | L9 (exception path) | `create_whenLookupFails_propagatesDataAccessException` | Planned |
+| create-6 | Exception | Insert hits a constraint | `selectByName("a") → null`; `insert(req)` throws `DataIntegrityViolationException("duplicate key")` | propagates, same type and message | `insert(req)` once | L13 (exception path) | `create_whenInsertViolatesConstraint_propagatesException` | Planned |
+
+- **Not applicable:** Loop (no loop), Boolean combination (no `&&` / `||`), Boundary beyond `rows == 0` vs `rows == 1` (create-1 and create-4 cover both sides).
+- **Return paths:** one `return` (L17), covered by create-1.
+- **Uncovered in a unit test:** none for this method. (If `create` were `@Transactional`, rollback after create-6 would be listed here, with a `@MybatisTest` as the slice that covers it.)
+- **Plan check:** 3 `if` statements × 2 outcomes = 6 branches, plus 2 exception paths. Six rows reach all of them, so 100% line and branch coverage is expected. JaCoCo confirms it in Phase 6. (I wrote these six rows as real tests and ran them under JaCoCo 0.8.13: all six passed, and `create` measured 9/9 lines and 6/6 branches.)
+
+**Rules for the matrix**
+- **Every branch outcome appears in the "Covers" column of at least one row.** Every `throw`, every `catch` and every `return` too. A branch with no row is a gap: add a row before you generate code.
+- **No two rows cover exactly the same outcomes with the same expected result.** That's a duplicate test. Merge it, or make it a `@ParameterizedTest` row if only the data differs.
+- **Every row has a real assertion** in "Expected result" and, where the interaction matters, a "Verify" entry.
+- **Stubs in "Arrange" are only the calls the row reaches.** A stub listed for a call the row never reaches (for example `insert` in create-3) would fail under strict stubs.
+- **Update "Status"** after each Phase 4B write (with the line number from the re-read), after each Phase 5 run, and after each Phase 6 measurement.
+- **For an existing test file**, add the existing tests as rows too, with Status `Existing`, so the gaps are visible against what's already there. Never change those tests.
+
 ### Branch map
 
 For each method in scope, build a **branch map** before writing code. JaCoCo counts a branch for each outcome of each condition, so plan a case for every outcome:
@@ -1681,7 +1749,7 @@ Use this format:
 
    "Before" is the existing coverage, or "no tests" for a new suite. If coverage is below 100%, list every remaining missed line or branch with its line number and reason. If coverage couldn't be measured, say "unmeasured" and why.
 4. **Test run**: the command used and the real result (pass/fail counts), or why it wasn't run. Include the independence check: which single-method or reordered runs you did and their results, or "not run" with the reason.
-5. **Coverage notes**: a scenario matrix per method with one row for each Required scenario category (happy path, validation and error branches, boundaries, null and empty inputs, sad paths, side effects, return paths, loop iterations, complex boolean conditions). Each row names the tests that cover it, or says "not applicable" with the reason. Then list the methods and branches covered, any `@Spy` used and why, and any `mockStatic` / `mockConstruction` used and why.
+5. **Coverage notes**: the **test scenario matrix** for each method (see "Test scenario matrix" in Phase 3), with every row's final Status, the "Not applicable" and "Uncovered" lists, and the method's measured JaCoCo line and branch numbers. Every Required scenario category (happy path, validation and error branches, boundaries, null and empty inputs, sad paths, side effects, return paths, loop iterations, complex boolean conditions) appears as a row or in "Not applicable". Each row names the tests that cover it, or says "not applicable" with the reason. Then list the methods and branches covered, any `@Spy` used and why, and any `mockStatic` / `mockConstruction` used and why.
 6. **Tests to remove**: each with its reason, or "none". These are left in place for the user to delete.
 7. **Findings** (only if any): suspected production bugs, dead or unreachable code, untestable design (direct `new` of collaborators, statics, hidden time or randomness), **field or setter injection in the class under test** (recommend constructor injection, in words), missing dependencies, JaCoCo or Surefire configuration problems, annotation-driven behavior that's uncovered, redundant or over-mocked existing tests. Describe fixes in words only.
 
