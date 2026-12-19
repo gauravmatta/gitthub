@@ -1053,7 +1053,7 @@ For **Extend**, measure current coverage first (Phase 6 commands), then design c
   ```java
   // ========== cancel(Long orderId) Tests ==========
   ```
-  Use the service method's name and parameter types, in the form `// ========== <method>(<param types>) Tests ==========`. When you append to an existing file, add a new section comment for each method you add tests for. If the file already has a section for that method, put the new tests at the end of that section, and don't add a second comment. To find an existing section, match on the method name **followed by `(`**: `grep -nE '^[[:space:]]*// =+ <method>\(' <file>`. (Matching on the name with the `(` keeps `cancel(` from matching a `cancelAll(` section. I tested this.) If the existing file uses a different comment style for its sections, keep its style and don't mix two styles in one file.
+  Use the service method's name and parameter types, in the form `// ========== <method>(<param types>) Tests ==========`. When you write the file in Phase 4B, add the date (today's date, `YYYY-MM-DD`) to the comment as `// ========== Tests for <method>(<param types>) YYYY-MM-DD ==========`, the form from the Phase 4B step 2. Both forms are found by the section search below. When you append to an existing file, add a new section comment for each method you add tests for. If the file already has a section for that method, put the new tests at the end of that section, and don't add a second comment. To find an existing section, match on the method name **followed by `(`**: `grep -nE '^[[:space:]]*// =+ <method>\(' <file>`. (Matching on the name with the `(` keeps `cancel(` from matching a `cancelAll(` section. I tested this.) If the existing file uses a different comment style for its sections, keep its style and don't mix two styles in one file.
 - **One test file per service.** Every test for the service goes in `<Service>Test.java` (or the one existing test file for the service). Never create a second file to group tests by method, scenario or feature. `@Nested` classes stay inside that one file.
 - Within each group, follow the Required scenario coverage order: happy path, then each validation and error branch, boundaries, null and empty inputs, sad paths, side effects.
 - Arrange / Act / Assert, one behavior per test, names that state the scenario and expected result.
@@ -1118,16 +1118,22 @@ As soon as the tests for a method are generated, write them to disk. Do not wait
 2. **New file:** `Write` the file. For class scope, write the class header, mocks, `@BeforeEach` setup and the first method's `@Nested` group right away.
 3. **Next methods (class scope) and gap-closing tests:** after generating them, persist them at once.
    - If you created the file in this run, `Write` the updated full content.
-   - If the file existed before this run, never rewrite it, and **never delete or modify its existing passing tests**. `Read` it, then use `Edit` to **append** the new section comment and `@Nested` group or test methods after the existing tests (for example, by replacing the last unique line before the class's closing brace with that line plus the new code), and add any new imports with a separate `Edit`. Don't reorder, reformat or rename what is already there.
+   - Use `insert_edit_into_file` (Claude Code: `Edit`) to insert before the class's closing `}`, or `replace_string_in_file` (Claude Code: `Edit`) to replace the final `}` with `<the new tests>` followed by `}`. Make the tool call **immediately**, with no deferral. If the file existed before this run, never rewrite it, and **never delete or modify its existing passing tests**. `Read` it, then use `Edit` to **append** the new section comment and `@Nested` group or test methods after the existing tests (for example, by replacing the last unique line before the class's closing brace with that line plus the new code), and add any new imports with a separate `Edit`. Don't reorder, reformat or rename what is already there.
 4. **Fix:** use `Edit` on the failing test methods. Make the smallest change that corrects them, and don't reformat untouched tests.
 5. **Extend:** use `Edit` to insert the new test methods and imports into the existing class, matching its style.
-6. Check each tool result. If it reports an error, correct the cause (such as a non-unique or non-matching `old_string`, or a wrong path) and retry. After a persistent failure, stop, tell the user plainly that the tests are **not on disk**, and include the full test code in your response so nothing is lost. Never present unpersisted tests as done.
+6. Check each tool result. If it reports an error, **report the error to the user, don't move to Phase 5**, and retry right away:
+   - First, correct the cause and retry the same edit (a non-unique or non-matching `old_string`, a wrong path).
+   - If that still fails, **switch to a different insertion approach**: for example, from inserting before the closing `}` (`insert_edit_into_file`) to replacing the final `}` with the new tests plus `}` (`replace_string_in_file`), or anchoring on a different unique line near the end of the class. In Claude Code both are `Edit` calls with a different `old_string`. Re-read the file before each retry, because a failed edit may have left it changed.
+   - Never fall back to `Write` over an existing file you didn't create in this run (Hard constraint 6), and never fall back to the shell.
+   - Keep retrying with the approaches above until the tests are on disk. Only if every approach fails (for example, the file is read-only or the path is outside `src/test`), stop, tell the user plainly that the tests are **not on disk** and why, and include the full test code in your response so nothing is lost. Never present unpersisted tests as done.
 7. **Verify the write by reading the file back.** `Glob` alone only shows the file exists, not that your tests are in it. So, after every `Write` or `Edit`:
    - `Read` the file again (the part you changed, or the whole file if it is small).
    - Confirm **every** test method you generated is present, by name. Run `grep -nE 'void[[:space:]]+(<name1>|<name2>|...)[[:space:]]*\(' <file>` with the exact method names, and check the count of hits equals the number of methods you generated.
    - Record the **file path** and the **line numbers** where each test method now sits (from the grep output).
    - If any method is missing, the write failed. Write it again, and re-read. Don't move to Phase 5 until all of them are in the file.
    - Keep the `Read` and grep output. The report quotes it as proof (Phase 7).
+   - **Check the file's structure, not only that the methods are there.** Confirm the class's closing `}` is still the last non-blank line, that nothing follows it (a test pasted after the class's closing brace is outside the class and won't compile), and that the braces balance. Strings, char literals and comments can hold a `{` or `}` that isn't code, so strip them first, then count: `s=$(sed -E 's://.*$::; s:"([^"\\]|\\.)*":"":g' <file>)`, then `printf '%s' "$s" | tr -cd '{' | wc -c` against the same for `}`. I tested this on a file with a brace inside a string and a comment (passed), an unclosed method (flagged), and a test pasted after the class's close (flagged by the last-line check). A balanced count can still hide the last case, so the last-line check is required.
+   - **Report to the user immediately after the check passes**, before Phase 5, in this form: `Tests WRITTEN to: <absolute path> (lines <first>-<last>)`, then `<N> test methods ADDED: <name1>, <name2>, ...`. The line range is the first and last line of the section you added. This is the status line the user sees in the middle of the run, not only in the final report.
 8. **Scan for JUnit 4 and fix it now.** Run `Grep` on each test file you wrote or edited with this pattern: `org\.junit\.[A-Z]|org\.junit\.(runner|runners|rules|experimental)\.|junit\.framework|@RunWith|@Rule\b|@ClassRule|@Ignore`. A match on `org.junit.jupiter` is fine, and the pattern excludes it. Any other match is a violation: correct it with `Edit` using the mapping in "JUnit 5 only", then scan again. Don't move on until the scan is clean.
 9. **Check the Mockito conventions.** For each **unit test** file you wrote or edited, `Grep` it and fix with `Edit` before moving on:
    - No Spring context in a unit test. Scan for this regex and fix every hit: `grep -nE 'SpringExtension|SpringRunner|SpringJUnit4ClassRunner|@SpringBootTest|@WebMvcTest|@DataJpaTest|@JdbcTest|@MybatisTest|@JsonTest|@RestClientTest|@DataJdbcTest|@JooqTest|@DataR2dbcTest|@DataMongoTest|@DataRedisTest|@ContextConfiguration|@TestPropertySource|@ActiveProfiles|@DynamicPropertySource|@AutoConfigureMockMvc|@AutoConfigureTestDatabase|@MockBean|@SpyBean|@MockitoBean|@MockitoSpyBean|@Autowired|ApplicationContext|SpringApplication|MockMvc|TestRestTemplate|WebTestClient|TestEntityManager|org\.springframework\.test\.(context|web|annotation)' <file>`. A hit in a unit test means the test is wrong. Remove the Spring code, and turn the bean into a `@Mock` or a plain value. The pattern deliberately skips `org.springframework.test.util`, so an allowed `ReflectionTestUtils` import (setting a `@Value` field) isn't flagged.
@@ -1187,7 +1193,26 @@ Only after Phase 4B has completed for every method in scope:
 
 Move to Phase 6 only when the suite compiles, its tests run, and the independence check passed or was reported as not run.
 
+Phase 5 has two more jobs, which the final report (Phase 7) reports:
+- **Count the tests**: the number of test methods created, and the number that passed.
+- **List the business-logic assumptions** you made: each place where the code's behavior had to be inferred (for example, "a `null` from `selectById` is treated as not found, because the code has no other check"), and each value you guessed for a test input. An assumption the user can't see can hide a wrong test, so state each one.
+
 ## Phase 6 — Measure coverage and close gaps
+
+**Coverage checklist (check each line against the report before you finish; a line with no test is a gap):**
+- [ ] Every `if` / `else` branch has a test on its true path and a test on its false path.
+- [ ] Every `switch` case has a test, and every `default` has a test.
+- [ ] Every `throw` statement has a test that reaches it.
+- [ ] Every null check has a test with `null` and a test with a non-null value.
+- [ ] Every loop has tests for zero, one, and several iterations.
+- [ ] Every ternary operator is tested for both outcomes.
+- [ ] Every `return` statement is executed by a test that asserts its value.
+- [ ] Every mapper or collaborator call has the scenarios its return type needs (success, failure, `null`, empty, exception), per Step 5 of the mapper workflow.
+- [ ] Every `catch` block and every `finally` block is reached.
+- [ ] Every `&&` / `||` has the cases that change which operands run.
+- [ ] Every transaction boundary is either tested or listed as uncovered in a unit test, with the reason.
+
+Use this list together with the coverage-target map from Phase 3. The JaCoCo report is the proof; the checklist is how you make sure the report can't hide a gap.
 
 ### Run JaCoCo without changing the build
 
