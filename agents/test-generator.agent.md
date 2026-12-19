@@ -478,19 +478,22 @@ Run these four steps in order. They're read-only. Do them in Phase 1, before Pha
 
 **Step 1 — Scan the service class.**
 
-Open the service implementation file (for example `MYServiceImpl.java`; if the user gave an interface, find its `*Impl` with `Glob` and read that). Search it for dependencies, and record them.
+Open the service implementation file (for example `MyServiceImpl.java`; if the user gave an interface, find its `*Impl` with `Glob` and read that). Search it for dependencies, and record them.
 
-*What to search for* (run each against the service file, and read the matches):
+*What to search for.* A dependency counts as a candidate when **either the type or the field/parameter name** ends in `Mapper`, `Repository` or `Dao`. Searching by type alone misses a mapper declared as `BaseAnomalyStore anomalyMapper`, and searching by name alone misses `AnomalyTableMapper table`. Run each search against the service file and read the matches:
 
-| Where | Pattern |
-|---|---|
-| Fields typed `*Mapper`, `*Repository`, `*Dao` (including `private final`) | `grep -nE '^[[:space:]]*(private\|protected\|public)?[[:space:]]*(final[[:space:]]+)?[A-Z][A-Za-z0-9]*(Mapper\|Repository\|Dao)[[:space:]]+[a-z][A-Za-z0-9]*[[:space:]]*[;=]' <Service>.java` |
-| Constructor parameters typed `*Mapper`, `*Repository`, `*Dao` | `grep -nE '(public\|protected)?[[:space:]]*<ServiceName>[[:space:]]*\(' <Service>.java`, then read the parameter list |
-| Field injection (`@Autowired`, `@Resource`, `@Inject`) | `grep -nE -A1 '@(Autowired\|Resource\|Inject)' <Service>.java`, then read the field on the next line |
-| Lombok-generated constructor | `grep -nE '@(RequiredArgsConstructor\|AllArgsConstructor)' <Service>.java`. If present, the `private final` fields are the constructor parameters |
-| Setter injection | `grep -nE 'void set[A-Z][A-Za-z0-9]*(Mapper\|Repository\|Dao)\(' <Service>.java` |
+| Where | What to match | Pattern |
+|---|---|---|
+| Fields: `private final` fields, and fields marked `@Autowired` / `@Resource` / `@Inject`, on the same line or the line above | **Type** ends in `Mapper`, `Repository` or `Dao`, including a generic type such as `BaseMapper<Order>` | `grep -nE '^[[:space:]]*(@[A-Za-z]+[[:space:]]+)?(private\|protected\|public)?[[:space:]]*(final[[:space:]]+)?[A-Z][A-Za-z0-9<>, ?]*(Mapper\|Repository\|Dao)(<[^>]*>)?[[:space:]]+[a-z][A-Za-z0-9]*[[:space:]]*[;=]' <Service>.java` |
+| Same fields | **Name** ends in `Mapper`, `Repository` or `Dao` (the type can be anything) | `grep -nE '^[[:space:]]*(@[A-Za-z]+[[:space:]]+)?(private\|protected\|public)?[[:space:]]*(final[[:space:]]+)?[A-Z][A-Za-z0-9<>, ?]*[[:space:]]+[a-z][A-Za-z0-9]*(Mapper\|Repository\|Dao)[[:space:]]*[;=]' <Service>.java` |
+| Constructor parameters (type or name) | The constructor line | `grep -nE '(public\|protected)?[[:space:]]*<ServiceName>[[:space:]]*\(' <Service>.java`, then read the whole parameter list, which may continue on the next lines |
+| Field injection on its own line | The field after the annotation | `grep -nE -A1 '@(Autowired\|Resource\|Inject)' <Service>.java`, then read the field on the next line |
+| Lombok-generated constructor | The marker | `grep -nE '@(RequiredArgsConstructor\|AllArgsConstructor)' <Service>.java`. If present, the `private final` fields are the constructor parameters |
+| Setter injection | The setter | `grep -nE 'void set[A-Z][A-Za-z0-9]*(Mapper\|Repository\|Dao)\(' <Service>.java` |
 
-In the table, `\|` is a markdown escape for `|`. When you run a pattern, write a plain `|` (regex alternation) and drop the backslash. I tested these patterns on a sample service. They find the `private final` fields, the `@Autowired` / `@Resource` fields, the constructor, the Lombok marker and the setters.
+Take the **union** of the type search and the name search, and drop duplicates. **Ignore matches that aren't members of the class:** a local variable inside a method body (an indented `OrderMapper local = null;`) also matches the field patterns, and isn't a dependency. Check that each hit is declared at class level, or is a constructor parameter.
+
+In the table, `\|` is a markdown escape for `|`. When you run a pattern, write a plain `|` (regex alternation) and drop the backslash. I tested these patterns on a sample service containing the awkward cases: a mapper whose type doesn't end in a suffix but whose name does, a generic type, a same-line `@Autowired`, and a local variable.
 
 *Don't trust the name alone.* A name pattern over-matches and under-matches:
 - **Over-match:** `ObjectMapper` (Jackson), `ModelMapper` and MapStruct mappers end in `Mapper` but are not MyBatis mappers.
