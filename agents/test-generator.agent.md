@@ -472,7 +472,7 @@ Before generating anything:
 
 ### MyBatis mapper mocking workflow (mandatory when the target uses MyBatis)
 
-Run these four steps in order. They're read-only. Do them in Phase 1, before Phase 3 designs the cases, and keep the results for Phases 4A and 4B.
+Run these five steps in order. They're read-only. Do them in Phase 1, before Phase 3 designs the cases, and keep the results for Phases 4A and 4B.
 
 **CRITICAL: verify before you mock.** Never stub or verify a mapper method until you have found the method in the mapper interface itself (Steps 2 and 3). A method name that "looks right" is not evidence. A stub on a method that doesn't exist won't compile, and a stub on the wrong overload fails at run time. Purpose of this workflow: find every MyBatis mapper the service uses, and document its methods before you mock them.
 
@@ -505,7 +505,7 @@ In the table, `\|` is a markdown escape for `|`. When you run a pattern, write a
 
 `AnomalyTableMapper - anomalyTableMapper - com.acme.adf.mapper` (constructor, through Lombok `@RequiredArgsConstructor`)
 
-Take the package path from the mapper's own `package` line, or from the service's `import`. Keep the list of records, because Steps 2 to 4 and the report use it.
+Take the package path from the mapper's own `package` line, or from the service's `import`. Keep the list of records, because Steps 2 to 5 and the report use it.
 
 **Step 2 — Locate each mapper interface.**
 
@@ -572,10 +572,63 @@ The query string is for your understanding of the return semantics. **A mock nev
 - Confirm every method the target calls exists in the interface (this is the "verify before you mock" rule). If one doesn't, stop and report it. Don't invent it. A method may come from a parent interface (`BaseMapper<T>` in MyBatis-Plus, or a custom base mapper), so check the interfaces it `extends` before you decide it's missing.
 - Read what the return type means: `int` / `long` is the number of rows changed (`0` means nothing matched, which is a real sad path), `List<T>` returns empty rather than `null`, a single object returns `null` when nothing matches, and `Optional<T>` is empty. These decide the scenarios in Step 4.
 
-**Step 4 — Create the mock setup in the test class.**
+**Step 4 — Identify mapper usage in the service.**
+
+Scan the service method code and record how each mapper is used. This is what turns a list of mapper methods into test cases. Do it for every method in scope (the whole class, or the one method the user named).
+
+*Find every mapper call.* Search the service for calls on each mapper field you recorded in Step 1, for example `this.anomalyTableMapper.methodName(...)` or `anomalyTableMapper.methodName(...)`.
+
+1. **By line, to get line numbers and read the context:** `grep -nE '(this\.)?(<field1>|<field2>)[[:space:]]*\.[[:space:]]*[a-zA-Z]+[[:space:]]*\(' <Service>.java` (use the real field names from Step 1). Then read the surrounding lines of each hit.
+2. **By collapsed text, to catch calls a line search misses:** a call can be wrapped (`adfConfigMapper` on one line, `.touch(...)` on the next), and one line can hold two calls (`Optional.ofNullable(a.find(id)).filter(x -> b.isActive(x))`). Run `tr '\n' ' ' < <Service>.java | sed -E 's/[[:space:]]+/ /g' | grep -oE '(this\.)?(<field1>|<field2>) ?\. ?[a-zA-Z]+ ?\('`. Compare the count with search 1. If this one finds more, read the calls search 1 missed. I tested both on a service with a wrapped call and a two-calls-on-one-line case: search 1 missed the wrapped call, and search 2 found all four.
+3. **A mapper can also be reached through a variable or a helper:** `var m = this.mapper;`, a private method that takes a mapper, or a method reference such as `mapper::selectById`. Search for the field name without the dot (`grep -nE '\b<field>\b' <Service>.java`) and check each use that isn't a call.
+4. **Find the enclosing service method of each call.** It is the nearest method header above the call (`public ... name(...) {`). I tested this on a sample service.
+
+*For each mapper call, record:*
+
+| Item | What to write |
+|---|---|
+| **Service method → mapper method** | `create → anomalyTableMapper.selectByName`, with the line number |
+| **Call sequence** | The order the calls can happen in the service method, as a numbered list (1, 2, 3). Note which calls are inside a loop, a branch or a lambda, because those may run zero, one or many times |
+| **Parameter values passed** | Where each argument comes from: a method parameter (`req.getName()`), a constant, a value computed from an earlier call, or a literal. This tells you what to match with `eq(...)` and what to capture |
+| **How the result is used** | See the list below |
+
+*How the result is used.* Read the lines after each call. Each use is a branch you must cover:
+- **Compared with `null`** (`if (existing != null)`, `Objects.isNull`): you need a `null` result and a non-`null` result.
+- **Unwrapped from `Optional`** (`orElseThrow`, `isPresent`, `map`): you need `Optional.empty()` and a present value.
+- **Count compared** (`if (rows == 0)`, `rows > 0`, `rows != 1`): you need `0`, `1` and any other value the comparison checks.
+- **Iterated in a loop or stream** (`for (x : list)`, `list.stream()`): you need an empty list and a list with one and several elements. A `null` list only if the code checks for it.
+- **Used in a condition** (`if (list.isEmpty())`, `if (flag)`): you need both outcomes.
+- **Passed to another mapper or service** (`b.update(a.find(id))`): the first call's stub feeds the second call. Record the dependency.
+- **Returned unchanged** (`return mapper.find(id);`): you need the value, and `null` or empty, and you assert the service returns it as is.
+- **Result ignored** (`mapper.deleteById(id);`): there's nothing to stub for the result, but you still `verify` the call, and a thrown exception is still a scenario.
+- **Inside a `try` / `catch`:** the call can throw. Read the `catch` blocks and stub the exception type they handle.
+
+*Create the call dependency map.* Write one map per service method, in this form:
+
+```
+create(AnomalyTable req)
+  1. anomalyTableMapper.selectByName(req.getName())  [line 9]
+       result: compared with null  -> null: continue | non-null: throw ConflictException
+  2. anomalyTableMapper.insert(req)                  [line 13]
+       result: rows compared with 0 -> 0: throw IllegalStateException | other: return req
+  depends on: step 2 runs only if step 1 returned null
+purgeAll(List<Long> ids)
+  1. anomalyTableMapper.deleteById(id)               [line 27, inside a for loop]
+       result: ignored -> verify times(ids.size())
+  2. adfConfigMapper.touch(ids.size())               [lines 29-30]
+       result: ignored
+```
+
+The map answers three questions that Step 5 needs: which mapper calls each test must stub, in which scenarios, and which calls a test must `verify` or `verify(..., never())`.
+
+*What the map must show.* Dependencies between calls (call 2 runs only after call 1 returns a value), loops, branches that skip a call, and calls inside a lambda or `try`. If the service method has no mapper calls, say so, and skip it for this workflow.
+
+*Check the map against the mapper (Step 3).* Every mapper method in the map must be in your Step 3 list with a matching parameter count. If one isn't, stop and report it. Don't mock a method you haven't found.
+
+**Step 5 — Create the mock setup in the test class.**
 - Declare each mapper as **`@Mock`**, not `@Spy`. Mappers are database boundaries, so they're fully mocked (see "Mocking strategy at a glance").
 - Stub every mapper method the target calls with **`Mockito.when(...)`** (or `doReturn` / `doThrow` / `doNothing` for a `void` method).
-- Define a return value for **each scenario**: success, failure, `null`, and empty. Use the return type from Step 3:
+- Define a return value for **each scenario**: success, failure, `null`, and empty. Use the return type from Step 3, and the "how the result is used" notes in the Step 4 call dependency map to pick which of these a given service method actually needs:
 
   | Return type | Scenarios to stub |
   |---|---|
@@ -591,7 +644,7 @@ The query string is for your understanding of the return semantics. **A mock nev
 - Stub only the methods and scenarios the test actually exercises, because strict stubs fail on unused ones. The scenario list above is the menu, not a requirement to stub everything in every test.
 - Each mapper scenario becomes at least one test, named for the case ("update returns 0 rows").
 
-**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]` (plus the XML path if any), its injection point, the methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
+**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]` (plus the XML path if any), its injection point, the methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type, the call dependency map from Step 4, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
 
 Spring Boot version matters:
 - **3.4+**: `@MockitoBean` / `@MockitoSpyBean` (`org.springframework.test.context.bean.override.mockito`).
@@ -897,7 +950,7 @@ JaCoCo already filters a lot of compiler-generated code (enum `values` and `valu
 
 Use this format:
 
-1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, interface file path, XML path if any, injection point, methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
+1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, interface file path, XML path if any, injection point, methods the target calls as `[MethodName] → [ReturnType] [ParameterList]` with their SQL type), and for each service method in scope, the call dependency map (call sequence, parameter sources, how each result is used), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
 2. **Files on disk**: each path with *created* or *edited*, and a one-line description. If anything failed to persist, say so here first and include the code.
 3. **Coverage**: a table with the real measured numbers for the scope.
 
@@ -934,7 +987,7 @@ Use this format:
 - [ ] Private methods were covered through their callers, never through reflection.
 - [ ] Tests use only JUnit 5 (`org.junit.jupiter.*`) with Mockito and AssertJ. The Phase 4B JUnit 4 scan came back clean for every file I wrote or edited: no `org.junit.Test`, `@RunWith`, `@Rule`, `@Before`, `@Ignore`, `org.junit.Assert` or `junit.framework`. No new dependencies.
 - [ ] Unit tests mock every dependency with `@Mock`, build the class under test with `@InjectMocks`, stub with `Mockito.when` (or `doThrow` / `doNothing` for `void`) and check interactions with `Mockito.verify`.
-- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, each interface found in `src/main` (not `src/test`, `target/` or `build/`) and confirmed as a MyBatis mapper interface, every method extracted with its parameters, return type and SQL type (annotation or XML), signatures checked before any stub was written, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
+- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, each interface found in `src/main` (not `src/test`, `target/` or `build/`) and confirmed as a MyBatis mapper interface, every method extracted with its parameters, return type and SQL type (annotation or XML), every mapper call in each service method in scope found (line search and collapsed search compared) and recorded in a call dependency map with its sequence, parameter sources and result usage, signatures checked before any stub was written, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
 - [ ] ORM mocking follows "Advanced mocking strategies with ORMs": the narrowest persistence boundary is mocked, entities are real, generated IDs and timestamps are modeled with `thenAnswer` / `doAnswer` where the code reads them, failures are stubbed with real exceptions the code actually handles, and the persisted values are captured and asserted. No `Thread.sleep` in retry tests.
 - [ ] All collaborators of the class under test are mocked with `@Mock`. Every dependency has a matching `@Mock` (every constructor parameter, or every field and setter if it is field-injected), so `@InjectMocks` never passes `null` or leaves a field unset.
 - [ ] Only collaborators of the class under test are mocked. DTOs, DOs, entities, value objects, exceptions, enums and collections are real instances, built with the project's builders, factories or constructors, and no getter of a data object is stubbed.
