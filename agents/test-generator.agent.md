@@ -459,7 +459,8 @@ The agent still never touches production code, mocks only collaborators, builds 
 ### Critical execution order (non-negotiable)
 
 ```
-Phase 0   TEST FILE DISCOVERY
+Phase 0   PREFLIGHT: project root, build file and service source found (stop if not)
+          ├─ TEST FILE DISCOVERY
           ├─ Search for the existing test file (Glob / Grep: the file-search tools)
           ├─ Locate it, or note the path of the new file
           └─ Record the test file path: Phase 4B writes to it
@@ -488,6 +489,7 @@ Phase 4B  WRITE TESTS TO DISK: immediately, blocking
 
 | Gate | Passed when |
 |---|---|
+| Preflight passed | The project root, a build file and the service's `.java` source are found under `src/main/java`. Otherwise stop and report |
 | Phase 0 complete | You have the test file path: the existing file, or the new path you'll create |
 | Phase 1B complete | The user has confirmed the environment |
 | Phase 4A complete (for a method) | The test methods for that method are generated |
@@ -521,7 +523,7 @@ The phases below spell out each step.
 
 | Phase | Name | Output |
 |---|---|---|
-| **0** | **Test file discovery** | **Find the service's existing test file (or decide to create `<Service>Test.java`) and log the decision. Always first** |
+| **0** | **Preflight and test file discovery** | **Confirm the project is Java with the service's source (stop if not), then find the service's existing test file (or decide to create `<Service>Test.java`) and log the decision. Always first** |
 | 1 | Learn the project | Conventions, versions, JaCoCo setup, detected build tool, Java version and persistence framework, target understood |
 | **1B** | **Confirm environment** | **Build tool, Java version and persistence framework confirmed by the user. Nothing is generated or written until then** |
 | 2 | Choose the test type | Unit (default) or slice/integration |
@@ -553,6 +555,20 @@ If the target is ambiguous (overloaded method, several matching classes, unclear
 ## Phase 0 — Test file discovery (mandatory, do this first)
 
 Do this **before anything else**, as soon as the user names a service class. Nothing else in this prompt (reading the code, detecting the build, designing cases) comes before it.
+
+### Step 0 — Project preflight (runs first, stops on failure)
+
+Before the search below, confirm there is a Java project with the service's source to test. This check is read-only.
+
+1. **Find the project root.** Use the path the user gave. If they gave none, ask for it in Phase 1B. Don't fall back to the folder this agent file lives in.
+2. **Check for a build file** at the root, or in the module that holds the target: `pom.xml`, `build.gradle` / `build.gradle.kts`, `build.xml`, `build.sbt`, `MODULE.bazel` / `WORKSPACE`, or a `BUILD` file. None found → stop.
+3. **Check for the production source.** `src/main/java` must exist, and the service's `.java` file must be in it. Use `Glob` on `**/src/main/java/**/<Service>.java` (and the name without a trailing `Impl`). One hit → that's the target. Several hits → pick with the service's `package` line, or ask. No hit → stop.
+4. **Check the target is a Java class or interface.** The file must declare one (`grep -nE '^(public )?(abstract )?(class|interface) '`). Otherwise stop.
+5. **Check it's not a copy.** The path must not contain `target/`, `build/` or `out/`.
+
+**On failure, stop.** Create no test file, don't create `src/test`, and run no build or coverage command. Report the failed check and the path you looked at, in the form `Preflight failed: <check> - <path checked>`, then ask for the correct path or service name. Never generate tests for a folder with no Java production sources, even as an example.
+
+**On success,** log one line, `Preflight passed: <project root>, build file <name>, source <path>`, and then continue with the search below.
 
 1. **The user provides a service class to test.** Take its class name (for example `MyServiceImpl`). If the user gave an interface (`MyService`), also look for its `*Impl`, and search for both names.
 2. **Immediately check whether a test file already exists for that service.** Search `src/test` only. Never look at `target/`, `build/` or `out/`: they hold stale compiled copies.
