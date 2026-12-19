@@ -505,9 +505,23 @@ In the table, `\|` is a markdown escape for `|`. When you run a pattern, write a
 Take the package path from the mapper's own `package` line, or from the service's `import`. Keep the list of records, because Steps 2 to 4 and the report use it.
 
 **Step 2 — Locate each mapper interface.**
-- Find the file: `src/main/java/.../mapper/*Mapper.java` (the package may be `dao`, `repository` or similar, so use `Glob` on `**/<MapperName>.java` and `Grep` for `interface <MapperName>`).
-- Find the methods the target class actually calls. Search the target's source for `<mapperField>.<method>(` calls.
-- Note how each method is defined: annotations (`@Select`, `@Update`, `@Insert`, `@Delete`, `@Results`, `@Param`, `@SelectProvider` and the other provider annotations), or an XML statement in a `*Mapper.xml` with the same name. The test doesn't depend on which one, but it tells you the return semantics.
+
+For **each mapper identified in Step 1**, find its source file, confirm it is a MyBatis mapper interface, and record the file path.
+
+1. **Search the file system for the interface.** Use `Glob` with `**/<MapperName>.java` (the tool equivalent). The shell equivalent is `find . -name "<MapperName>.java" -path "*/src/main/*"`. Search **production sources only** (`src/main/java`).
+   - **Don't filter on `-path "*/mapper/*"`.** A MyBatis mapper often lives in a `dao`, `repository` or other package, and that filter hides it. (I tested this: `AuditDao` under `/dao/` is invisible to a `*/mapper/*` filter.) If you want to narrow the results, use `*/src/main/*`, which also keeps out copies under `src/test` and `target/` or `build/`.
+   - **If you get more than one hit** (the same simple name in two packages or modules), the service's `import` line decides. Take the fully-qualified name from the import (`grep -nE '^import .*\.<MapperName>;' <Service>.java`), convert dots to slashes, and open `src/main/java/<that path>.java`. If the mapper is in the same package as the service (no import), use the service's `package` line. In a multi-module build, search the module the service imports from. If it's still ambiguous, ask the user in Phase 1B.
+   - **No hit at all:** it's not a project mapper (an external library type, or generated at build time). Don't guess its methods. Report it and ask the user.
+2. **Verify it is a MyBatis mapper interface.** Open the file and check all of these:
+   - It is an `interface` (`grep -nE 'interface[[:space:]]+<MapperName>' <file>`), not a class.
+   - It carries a MyBatis marker: `@Mapper` (`org.apache.ibatis.annotations.Mapper`), **or** its package is registered with `@MapperScan` (`grep -rnE '@MapperScan' src/main/java`), **or** its methods use MyBatis annotations (`@Select`, `@Insert`, `@Update`, `@Delete`, `@Results`, `@Param`, provider annotations), **or** a `*Mapper.xml` file declares it as a namespace.
+   - A mapper with none of these isn't proven to be a MyBatis mapper. Say so, and ask the user in Phase 1B.
+3. **Find the XML mapper, if there is one.** For XML-defined statements, find the file whose `namespace` is the mapper's fully-qualified name: `grep -rlE 'namespace="<fully.qualified.MapperName>"' src/main/resources` (it is often `src/main/resources/mapper/<MapperName>.xml`, but the name and folder vary, so match on the namespace). Note it for Step 3, because the XML shows the statements the interface doesn't annotate.
+4. **Find the methods the target class actually calls.** Search the target's source for `<mapperField>.<method>(` calls. Use the field name you recorded in Step 1.
+5. **Note how each method is defined:** annotations (`@Select`, `@Update`, `@Insert`, `@Delete`, `@Results`, `@Param`, `@SelectProvider` and the other provider annotations), or an XML statement with the same id as the method name. The test doesn't depend on which one, but it tells you the return semantics.
+6. **Record the file path.** Extend the Step 1 record to `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, plus the XML path if any. For example: `AnomalyTableMapper - anomalyTableMapper - com.acme.adf.mapper - src/main/java/com/acme/adf/mapper/AnomalyTableMapper.java` (XML: `src/main/resources/mapper/AnomalyTableMapper.xml`).
+
+Never read a mapper from `src/test`, `target/` or `build/`. Those can be stale copies or compiled output.
 
 **Step 3 — Check each method signature in the mapper.**
 - Confirm every method the target calls exists in the interface (this is the "verify before you mock" rule). If one doesn't, stop and report it. Don't invent it. A method may come from a parent interface (`BaseMapper<T>` in MyBatis-Plus, or a custom base mapper), so check the interfaces it `extends` before you decide it's missing.
@@ -533,7 +547,7 @@ Take the package path from the mapper's own `package` line, or from the service'
 - Stub only the methods and scenarios the test actually exercises, because strict stubs fail on unused ones. The scenario list above is the menu, not a requirement to stub everything in every test.
 - Each mapper scenario becomes at least one test, named for the case ("update returns 0 rows").
 
-**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath]`, its injection point, the methods the target calls with their signatures, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
+**Output of the workflow.** Before generating, write down for the report: each mapper as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]` (plus the XML path if any), its injection point, the methods the target calls with their signatures, and the scenarios you will stub. After writing the tests, check each `when(mapper.method(...))` against this list.
 
 Spring Boot version matters:
 - **3.4+**: `@MockitoBean` / `@MockitoSpyBean` (`org.springframework.test.context.bean.override.mockito`).
@@ -839,7 +853,7 @@ JaCoCo already filters a lot of compiler-generated code (enum `values` and `valu
 
 Use this format:
 
-1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, injection point, methods the target calls with their signatures), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
+1. **Summary**: mode (generate / fix / extend), scope (class or method) and target, JaCoCo setup used, conventions followed, **for MyBatis, a table of mappers** (mapper interface, field name, package path, interface file path, XML path if any, injection point, methods the target calls with their signatures), and the **environment**: build tool and version, Java version (compile level and runtime JDK), Spring Boot version, and persistence framework, each marked *confirmed by the user* or *detected, not confirmed*.
 2. **Files on disk**: each path with *created* or *edited*, and a one-line description. If anything failed to persist, say so here first and include the code.
 3. **Coverage**: a table with the real measured numbers for the scope.
 
@@ -876,7 +890,7 @@ Use this format:
 - [ ] Private methods were covered through their callers, never through reflection.
 - [ ] Tests use only JUnit 5 (`org.junit.jupiter.*`) with Mockito and AssertJ. The Phase 4B JUnit 4 scan came back clean for every file I wrote or edited: no `org.junit.Test`, `@RunWith`, `@Rule`, `@Before`, `@Ignore`, `org.junit.Assert` or `junit.framework`. No new dependencies.
 - [ ] Unit tests mock every dependency with `@Mock`, build the class under test with `@InjectMocks`, stub with `Mockito.when` (or `doThrow` / `doNothing` for `void`) and check interactions with `Mockito.verify`.
-- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath]`, mapper interfaces located, signatures checked before any stub was written, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
+- [ ] If the framework is MyBatis: the mapper workflow ran (service scanned, each candidate confirmed as a MyBatis mapper and recorded as `[MapperName] - [FieldName] - [PackagePath] - [Interface file path]`, each interface found in `src/main` (not `src/test`, `target/` or `build/`) and confirmed as a MyBatis mapper interface, signatures checked before any stub was written, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
 - [ ] ORM mocking follows "Advanced mocking strategies with ORMs": the narrowest persistence boundary is mocked, entities are real, generated IDs and timestamps are modeled with `thenAnswer` / `doAnswer` where the code reads them, failures are stubbed with real exceptions the code actually handles, and the persisted values are captured and asserted. No `Thread.sleep` in retry tests.
 - [ ] All collaborators of the class under test are mocked with `@Mock`. Every dependency has a matching `@Mock` (every constructor parameter, or every field and setter if it is field-injected), so `@InjectMocks` never passes `null` or leaves a field unset.
 - [ ] Only collaborators of the class under test are mocked. DTOs, DOs, entities, value objects, exceptions, enums and collections are real instances, built with the project's builders, factories or constructors, and no getter of a data object is stubbed.
