@@ -305,6 +305,94 @@ Dependencies of the class under test are mocked with Mockito annotations. Stubbi
 
 Where this guide conflicts with an existing test's style, follow this guide.
 
+## Advanced mocking strategies with ORMs
+
+These patterns apply to the persistence layer the user confirmed in Phase 1B. They extend "Mockito conventions" and the "MyBatis mapper mocking workflow". The rule underneath all of them: **mock the persistence boundary completely, build real entities, and assert on what the code sent to the boundary.** A unit test never opens a database, and it never lets a real session, `EntityManager` or `Connection` run.
+
+### Rules for every ORM
+
+1. **Mock at the narrowest boundary the class under test uses.** If the service calls a repository or mapper, mock that. Don't mock the `EntityManager`, `SqlSession` or `DataSource` underneath it. Mock those only when the class under test itself holds them.
+2. **Return real entities from the mock.** Build them with the project's builders, factories or constructors (see "Mock collaborators, build real data"). Never mock an entity, and never stub its getters.
+3. **Cover the outcomes the data layer can produce,** each as its own test: found, not found (`Optional.empty()`, `null`, empty list, zero rows), a constraint or conflict failure, a database failure, and a concurrency failure where the code handles one. Stub failures with a **real exception** (`thenThrow(new DataIntegrityViolationException("..."))`).
+4. **Assert on what was sent, not just what came back.** Capture the entity or arguments with `ArgumentCaptor` and assert with AssertJ, so a test fails if the code persists the wrong values.
+5. **Verify persistence side effects precisely.** `verify(repo).save(...)` when a write must happen, `never()` when an early exit must skip it, `verifyNoMoreInteractions(repo)` when nothing else may happen.
+6. **Don't fake the ORM's behavior in the test.** Don't hand-write an in-memory repository, don't re-implement dirty checking, ID generation or cascade logic in a helper. If the behavior matters (cascades, lazy loading, SQL), it needs a slice test (see "Persistence slices"), and unit tests say so in the Coverage notes.
+
+### Mocking the ID, timestamp and version a database would set
+
+Real databases fill in generated IDs, `createdAt` / `updatedAt` and `@Version` values. A mock does nothing, so the code under test sees `null` where it would see a value in production. Model what the database does, in the stub:
+- **Spring Data `save`** returns the saved entity, often with a generated ID. Use `thenAnswer(inv -> { Order o = inv.getArgument(0); o.setId(42L); return o; })`, or `thenAnswer(returnsFirstArg())` when the ID isn't needed. A bare `thenReturn(entity)` is fine when the code uses the returned value and not the argument.
+- **MyBatis** `insert` returns a row count (`1`) and writes the generated key into the argument (`useGeneratedKeys`). Use `doAnswer(inv -> { inv.<Order>getArgument(0).setId(42L); return 1; }).when(mapper).insert(any())`. A plain `thenReturn(1)` is enough when the code never reads the ID afterwards.
+- **MyBatis-Plus `save`** and **JPA `persist`** do the same through the entity argument. Use `doAnswer`.
+- Fix the clock (see Phase 2) so `createdAt` and `updatedAt` are assertable.
+
+### Spring Data JPA and other repository-style frameworks
+
+- **`@Mock` the repository interface** (`JpaRepository`, `CrudRepository`, a custom repository). It's an interface, so a mock is always possible, and it's never a `@Spy`.
+- **Stub the right return type.** `findById` returns `Optional<T>`, `findAll` returns a list, `save` returns the entity, `existsBy...` returns `boolean`, `count` returns `long`, `deleteById` returns `void` (`doNothing()` is the default, and `doThrow(...)` is the failure case), and `saveAll` returns an `Iterable` or `List`.
+- **Pagination.** Return a real `PageImpl<>(list, pageable, total)`, never a mocked `Page`. Test an empty page, a partial last page and a full page. Pass a real `PageRequest.of(page, size, sort)`, and verify the repository received that `Pageable` (capture it).
+- **Projections and `Specification`s.** For an interface projection, return a real implementation: a small test record or a `Mockito.mock` of the projection **interface** is acceptable, because a projection is a read-only view with no logic, and it's the one exception to the "never mock data" rule (note it in a comment). For a `Specification`, don't mock the `Root` / `CriteriaBuilder`. Capture the specification and say the SQL isn't covered, or use a `@DataJpaTest` if the user asks.
+- **Derived-query methods** (`findByStatusAndCreatedAtAfter`) are interface methods. Stub them by name and arguments. The query itself isn't tested in a unit test.
+- **`EntityManager`** (when the class under test holds it): `@Mock EntityManager`, plus `@Mock TypedQuery<T>` / `Query` for each query the code builds. Stub the **chain**: `when(em.createQuery(anyString(), eq(Order.class))).thenReturn(query)`, then `when(query.setParameter(anyString(), any())).thenReturn(query)`, then `when(query.getResultList()).thenReturn(list)`. Each step returns the mock so the fluent chain works. Capture the query string with an `ArgumentCaptor<String>` and assert on it. If the chain gets long, say so in Findings: that code belongs in a repository.
+- **Lazy loading and detached entities.** Don't simulate a `LazyInitializationException` by mocking an entity. If the code handles one, throw a real `LazyInitializationException` from the repository stub.
+- **Optimistic locking.** Stub `thenThrow(new ObjectOptimisticLockingFailureException(Order.class, 1L))` and assert the retry or translation the code performs. Test the retry count with `times(n)` and `thenThrow(...).thenReturn(...)`.
+- **`@Transactional` rollback.** The proxy doesn't exist in a unit test, so rollback behavior can't be verified there. Test that the exception propagates, and report the rollback as uncovered, or offer a slice test.
+
+### MyBatis and MyBatis-Plus
+
+Follow the "MyBatis mapper mocking workflow" first. Then:
+- **`@Mock` the `@Mapper` interface.** Never spy it, and never create a real `SqlSession` in a unit test.
+- **`@Param` and multi-argument methods.** Match each argument. Use `eq(...)` for values that matter and `any()` where they don't, and don't mix raw values and matchers in one call.
+- **`selectList` / `selectOne` / `selectCount` / `selectPage`** (MyBatis-Plus `BaseMapper`): stub the return type exactly. `selectList` returns a list, `selectCount` returns a `Long`, `selectPage` returns the `IPage` you passed in. For paging, build a real `Page<>(current, size)` and use `thenAnswer(inv -> { Page<Order> p = inv.getArgument(0); p.setRecords(list); p.setTotal(2); return p; })`. Capture the passed `Page` and assert on `getCurrent()` and `getSize()`.
+- **`QueryWrapper` / `LambdaQueryWrapper` arguments.** Don't match on equality: a wrapper doesn't implement `equals`. Capture it with `ArgumentCaptor<Wrapper<Order>>` (or `LambdaQueryWrapper`), then assert on `getSqlSegment()` and `getParamNameValuePairs()` to prove the conditions the code built. If that can't work in a plain unit test, say so under Findings instead of faking it. `LambdaQueryWrapper` may need MyBatis-Plus's table metadata before it can resolve a method reference like `Order::getStatus`, and outside a Spring context that can fail with a "can not find lambda cache" error. The official docs don't describe a fix for unit tests. If you hit it, don't guess at an initialization workaround: assert on the captured wrapper's type and the call count instead, report the gap under Findings, and offer a `@MybatisTest` to cover the conditions.
+- **Batch operations.** `insertBatch` / `saveBatch` return counts or a boolean. Stub both success and a partial or failed batch, and verify the batch size the code passed (capture the list).
+- **Dynamic SQL in XML** (`<if>`, `<choose>`, `<foreach>`) is not exercised by a mocked mapper. Say so in the Coverage notes. Offer a `@MybatisTest` as an opt-in file.
+- **`SqlSessionTemplate` / `SqlSessionFactory`** (code that opens sessions itself): `@Mock SqlSessionTemplate`, stub `getMapper(...)` to return a `@Mock` mapper, and flag it under Findings.
+
+### Spring JDBC (`JdbcTemplate`, `NamedParameterJdbcTemplate`, `JdbcClient`)
+
+This applies when the class under test **is** the DAO. If it's a service that calls a DAO, mock the DAO.
+- **`@Mock` the template.** Stub each call form the code uses: `query(String, RowMapper, Object...)`, `queryForObject`, `queryForList`, `update`, `batchUpdate`, `execute`. Capture the SQL string and the arguments with `ArgumentCaptor`, and assert on them.
+- **Varargs (Mockito 5).** `any()` matches exactly **one** argument, not zero or several. To match a whole varargs array, use `any(Object[].class)`. For a fixed number of arguments, give one matcher per argument. Mockito 5 changed this from earlier versions, so code that matched with a single `any()` in Mockito 4 can fail after an upgrade.
+- **Cover the `RowMapper`.** Capture the `RowMapper` / `ResultSetExtractor` passed in, then call `mapRow(resultSet, 0)` with a stubbed `ResultSet` (`@Mock ResultSet`, `when(rs.getLong("id")).thenReturn(7L)`, `when(rs.wasNull())`). Assert on the returned object with AssertJ. Test `null` columns and each type conversion. This is the one case where a mocked `ResultSet` is right, because `ResultSet` is a JDBC boundary, not data.
+- **Empty results.** `queryForObject` throws `EmptyResultDataAccessException` for no row and `IncorrectResultSizeDataAccessException` for several. Stub those with `thenThrow(...)` when the code handles them.
+- **Batch.** `batchUpdate` returns `int[]`. Stub it with a real array (all `1`, a `0`, and `Statement.SUCCESS_NO_INFO`), and assert how the code treats each.
+- **Raw JDBC** (`DataSource`, `Connection`, `PreparedStatement`): mock each link in the chain, with `when(dataSource.getConnection()).thenReturn(connection)` and so on, and `verify(connection).close()` or `verify(statement).close()` to prove resources are released. If the code uses try-with-resources, assert the close calls happen on both success and failure.
+
+### Exceptions to simulate (with real exception objects)
+
+| Failure | Stub with |
+|---|---|
+| Duplicate key / unique violation | `new DuplicateKeyException("...")`, or `new DataIntegrityViolationException("...")` |
+| Foreign key / not-null / check violation | `new DataIntegrityViolationException("...")` |
+| Not found where the code expects one row | `new EmptyResultDataAccessException(1)` |
+| Too many rows | `new IncorrectResultSizeDataAccessException(1, 2)` |
+| Optimistic locking conflict | `new ObjectOptimisticLockingFailureException(Order.class, id)` (the `(Class<?>, Object)` constructor is in Spring's documentation) |
+| Pessimistic lock / deadlock | `new PessimisticLockingFailureException("...")`, `new CannotAcquireLockException("...")`. Don't use `DeadlockLoserDataAccessException`: it has been deprecated since Spring 6.0.3, in favor of those two types. If the production code catches it, report that under Findings |
+| Connection or timeout | `new CannotGetJdbcConnectionException("...")`, `new QueryTimeoutException("...")`, `new TransientDataAccessResourceException("...")` |
+| Generic database failure | `new DataAccessResourceFailureException("...")` |
+| MyBatis | `new org.apache.ibatis.exceptions.PersistenceException("...")`, or `new MyBatisSystemException(cause)` |
+
+Use the exception types the production code catches or declares. Read its `catch` blocks and `throws` clauses first. Assert how the code reacts: it retries, translates to a domain exception, logs and continues, or lets it propagate (`assertThatThrownBy`).
+
+### Retries and multi-step persistence
+
+- **Retry on failure:** `when(repo.save(any())).thenThrow(new CannotAcquireLockException("busy")).thenThrow(new CannotAcquireLockException("busy")).thenReturn(saved)`, then `verify(repo, times(3)).save(any())`. Never use `Thread.sleep` in a test. If the code sleeps between retries, report it as untestable design.
+- **Multi-step flows:** use `InOrder inOrder = inOrder(repoA, repoB)` only when the order is part of the behavior (for example insert the parent, then the child). Otherwise `verify` each call.
+- **Partial failure:** make the second call throw (`doThrow(...).when(repoB).save(any())`) and assert what the code did with the first call's result. If the method is `@Transactional`, say the rollback can't be shown in a unit test.
+- **Several mappers or repositories in one method:** declare each as a `@Mock`, and stub only the calls each scenario reaches.
+
+### Testing a DAO or repository implementation itself
+
+If the target class **is** a persistence class and not a service, a mocked boundary proves very little. In that case:
+1. Say this in Phase 1B and in the report.
+2. For a hand-written DAO over `JdbcTemplate`, use the "Spring JDBC" patterns above to cover its Java logic.
+3. For a Spring Data interface or a MyBatis mapper interface, there is **no Java logic to unit-test**: a mock would only test itself. Don't write a unit test for it. Offer a slice test (`@DataJpaTest`, `@MybatisTest`, `@JdbcTest`) as an opt-in file, if the user asks for one.
+
+### What this section doesn't change
+
+The agent still never touches production code, mocks only collaborators, builds real entities and DTOs, and stays inside `src/test`. If an ORM behavior can't be unit-tested without Spring or a database, the agent reports it under Findings or Coverage notes and doesn't work around it.
+
 ## Phases
 
 | Phase | Name | Output |
@@ -475,11 +563,12 @@ Use the **smallest** test that proves the behavior.
 - No Spring context (no `SpringExtension`, no `@SpringBootTest`, no slice annotation), database, network, or `Thread.sleep`. The class is `@ExtendWith(MockitoExtension.class)` and nothing else from Spring (see "Unit tests load no Spring context").
 - **Mock the persistence layer according to the confirmed framework.**
   - **MyBatis:** `@Mock` every `@Mapper` interface (never `@Spy`), after running the "MyBatis mapper mocking workflow". Stub each mapper method the target calls with `Mockito.when`, for each scenario (success, failure, `null`, empty).
-  - **JPA, Spring Data, or other repository-style frameworks:** `@Mock` the repository.
+  - **JPA, Spring Data, or other repository-style frameworks:** `@Mock` the repository. See "Advanced mocking strategies with ORMs" for pagination, `EntityManager`, locking and exception stubbing.
   - **Plain JDBC, target is a service:** `@Mock` the DAO or repository it calls.
   - **Plain JDBC, target is the DAO itself:** `@Mock` `JdbcTemplate` / `NamedParameterJdbcTemplate` / `JdbcClient`. Capture the SQL and the arguments with `ArgumentCaptor`, and invoke the captured `RowMapper` or `ResultSetExtractor` with a mocked `ResultSet` to cover its branches.
   - **jOOQ or other:** mock the DAO or repository that wraps it. Ask the user if there is none.
   - Unit tests prove the Java logic around persistence. They don't prove that the SQL is correct, so say so in Coverage notes.
+  - Follow "Advanced mocking strategies with ORMs" for the framework the user confirmed: mock the narrowest persistence boundary, return real entities, stub real exceptions, and capture what was sent.
 - Use `Mockito.verify`, `never()` and `ArgumentCaptor` where the interaction *is* the behavior. Don't verify incidental calls.
 - Use `@ParameterizedTest` (`@CsvSource`, `@MethodSource`, `@EnumSource`) when cases differ only by data. This is often the cleanest way to hit every branch of a condition or every `switch` case.
 - Assert only with AssertJ, imported from `org.assertj.core.api.Assertions` (see "AssertJ only"): `assertThat`, `assertThatThrownBy` / `assertThatExceptionOfType`, `usingRecursiveComparison()` for DTOs and entities, `extracting`, `containsExactly`, `satisfies`. Never use JUnit's `Assertions` class or Hamcrest.
@@ -763,6 +852,7 @@ Use this format:
 - [ ] Tests use only JUnit 5 (`org.junit.jupiter.*`) with Mockito and AssertJ. The Phase 4B JUnit 4 scan came back clean for every file I wrote or edited: no `org.junit.Test`, `@RunWith`, `@Rule`, `@Before`, `@Ignore`, `org.junit.Assert` or `junit.framework`. No new dependencies.
 - [ ] Unit tests mock every dependency with `@Mock`, build the class under test with `@InjectMocks`, stub with `Mockito.when` (or `doThrow` / `doNothing` for `void`) and check interactions with `Mockito.verify`.
 - [ ] If the framework is MyBatis: the mapper workflow ran (constructor and fields, mapper interfaces located, signatures checked, mocks set up). Every mapper is a `@Mock`, never a `@Spy`. Every stubbed mapper method exists with a matching signature. Each mapper method the target calls is stubbed for its success, failure, `null` and empty scenarios where the return type allows them.
+- [ ] ORM mocking follows "Advanced mocking strategies with ORMs": the narrowest persistence boundary is mocked, entities are real, generated IDs and timestamps are modeled with `thenAnswer` / `doAnswer` where the code reads them, failures are stubbed with real exceptions the code actually handles, and the persisted values are captured and asserted. No `Thread.sleep` in retry tests.
 - [ ] All collaborators of the class under test are mocked with `@Mock`. Every dependency has a matching `@Mock` (every constructor parameter, or every field and setter if it is field-injected), so `@InjectMocks` never passes `null` or leaves a field unset.
 - [ ] Only collaborators of the class under test are mocked. DTOs, DOs, entities, value objects, exceptions, enums and collections are real instances, built with the project's builders, factories or constructors, and no getter of a data object is stubbed.
 - [ ] `@Spy` appears only where it's necessary (a transaction manager or `TransactionTemplate`, a service delegate with complex initialization, a pure delegate, a real instance of an unmockable type, a true partial mock). All database and repository operations are fully mocked with `@Mock` and `Mockito.when`. Each spy has a one-line reason, no spy is the class under test or an I/O boundary, and spies are stubbed with `doReturn` / `doThrow` / `doNothing`.
